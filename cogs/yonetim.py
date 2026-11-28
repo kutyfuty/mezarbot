@@ -333,10 +333,11 @@ class Yonetim(commands.Cog):
         embed = discord.Embed(color=Renkler.HATA, timestamp=datetime.datetime.now(datetime.timezone.utc))
         embed.set_author(name=_t("📤 Bir Üye Ayrıldı"), icon_url=member.display_avatar.url)
         embed.set_thumbnail(url=member.display_avatar.url)
-        embed.description = (
-            f"{mesaj_icerik}\n\n"
-            f"{bilgi_kutusu(('👤', _t("Kullanıcı"), f'`{member.name}` (`{member.id}`)'), ('👥', _t("Kalan Üye"), f'`{uye_sayisi}`'))}"
+        ayrilma_kutusu = bilgi_kutusu(
+            ('👤', _t("Kullanıcı"), f'`{member.name}` (`{member.id}`)'),
+            ('👥', _t("Kalan Üye"), f'`{uye_sayisi}`'),
         )
+        embed.description = f"{mesaj_icerik}\n\n{ayrilma_kutusu}"
         embed.set_footer(text=f"{member.guild.name}")
         try:
             await kanal.send(embed=embed)
@@ -458,8 +459,11 @@ class Yonetim(commands.Cog):
                 w_embed = discord.Embed(color=Renkler.UYARI, timestamp=datetime.datetime.now(datetime.timezone.utc))
                 w_embed.set_author(name=_t("⚠️ Kullanıcı Uyarıldı"), icon_url=uye.display_avatar.url)
                 w_embed.set_thumbnail(url=uye.display_avatar.url)
-                w_embed.description = (
-                    f"{bilgi_kutusu(('👤', _t("Kullanıcı"), uye.mention), ('🔨', _t("Moderatör"), ctx.author.mention), ('📊', _t("Uyarı"), f'`{toplam}/3`'), ('📝', 'Sebep', sebep))}"
+                w_embed.description = bilgi_kutusu(
+                    ('👤', _t("Kullanıcı"), uye.mention),
+                    ('🔨', _t("Moderatör"), ctx.author.mention),
+                    ('📊', _t("Uyarı"), f'`{toplam}/3`'),
+                    ('📝', 'Sebep', sebep),
                 )
                 w_embed.set_footer(text=f"MezarBot • ID: {uye.id}")
                 await kanal.send(content=uye.mention, embed=w_embed)
@@ -472,8 +476,12 @@ class Yonetim(commands.Cog):
             embed = discord.Embed(color=Renkler.HATA, timestamp=datetime.datetime.now(datetime.timezone.utc))
             embed.set_author(name=_t("⚠️ Uyarı & Otomatik Ceza"), icon_url=uye.display_avatar.url)
             embed.set_thumbnail(url=uye.display_avatar.url)
-            embed.description = (
-                f"{bilgi_kutusu(('👤', _t("Kullanıcı"), uye.mention), ('🔨', _t("Moderatör"), ctx.author.mention), ('📝', 'Sebep', sebep), ('📊', _t("Uyarı"), f'`{toplam}/3`'), ('🔇', 'Ceza', _t("**1 saat mute**")))}"
+            embed.description = bilgi_kutusu(
+                ('👤', _t("Kullanıcı"), uye.mention),
+                ('🔨', _t("Moderatör"), ctx.author.mention),
+                ('📝', 'Sebep', sebep),
+                ('📊', _t("Uyarı"), f'`{toplam}/3`'),
+                ('🔇', 'Ceza', _t("**1 saat mute**")),
             )
             embed.set_footer(text=_t("MezarBot • Moderasyon"))
 
@@ -485,8 +493,11 @@ class Yonetim(commands.Cog):
             embed = discord.Embed(color=Renkler.UYARI, timestamp=datetime.datetime.now(datetime.timezone.utc))
             embed.set_author(name=_t("⚠️ Kullanıcı Uyarıldı"), icon_url=uye.display_avatar.url)
             embed.set_thumbnail(url=uye.display_avatar.url)
-            embed.description = (
-                f"{bilgi_kutusu(('👤', _t("Kullanıcı"), uye.mention), ('🔨', _t("Moderatör"), ctx.author.mention), ('📝', 'Sebep', sebep), ('📊', _t("Uyarı"), f'`{toplam}/3`'))}"
+            embed.description = bilgi_kutusu(
+                ('👤', _t("Kullanıcı"), uye.mention),
+                ('🔨', _t("Moderatör"), ctx.author.mention),
+                ('📝', 'Sebep', sebep),
+                ('📊', _t("Uyarı"), f'`{toplam}/3`'),
             )
             embed.set_footer(text=_t("MezarBot • Moderasyon"))
 
@@ -580,8 +591,11 @@ class Yonetim(commands.Cog):
         sure_metin = sure_insana_cevir(sure_saniye)
         embed = discord.Embed(color=Renkler.UYARI, timestamp=datetime.datetime.now(datetime.timezone.utc))
         embed.set_author(name=_t("🔇 Kullanıcı Susturuldu"), icon_url=uye.display_avatar.url)
-        embed.description = (
-            f"{bilgi_kutusu(('👤', _t("Kullanıcı"), uye.mention), ('🔨', _t("Moderatör"), ctx.author.mention), ('⏱️', _t("Süre"), sure_metin), ('📝', 'Sebep', sebep))}"
+        embed.description = bilgi_kutusu(
+            ('👤', _t("Kullanıcı"), uye.mention),
+            ('🔨', _t("Moderatör"), ctx.author.mention),
+            ('⏱️', _t("Süre"), sure_metin),
+            ('📝', 'Sebep', sebep),
         )
         embed.set_footer(text=_t("MezarBot • Moderasyon"))
         await ctx.send(embed=embed)
@@ -804,8 +818,10 @@ class Yonetim(commands.Cog):
             db.commit()
             embed = discord.Embed(color=Renkler.HATA, timestamp=datetime.datetime.now(datetime.timezone.utc))
             embed.set_author(name=_t("👢 Kullanıcı Atıldı"), icon_url=ctx.author.display_avatar.url)
-            embed.description = (
-                f"{bilgi_kutusu(('👤', _t("Kullanıcı"), f'{uye.display_name} (`{uye.id}`)'), ('🔨', _t("Moderatör"), ctx.author.mention), ('📝', 'Sebep', sebep))}"
+            embed.description = bilgi_kutusu(
+                ('👤', _t("Kullanıcı"), f'{uye.display_name} (`{uye.id}`)'),
+                ('🔨', _t("Moderatör"), ctx.author.mention),
+                ('📝', 'Sebep', sebep),
             )
             embed.set_footer(text=_t("MezarBot • Moderasyon"))
             await ctx.send(embed=embed)
@@ -844,8 +860,10 @@ class Yonetim(commands.Cog):
             db.commit()
             embed = discord.Embed(color=Renkler.HATA, timestamp=datetime.datetime.now(datetime.timezone.utc))
             embed.set_author(name=_t("🔨 Kullanıcı Yasaklandı"), icon_url=ctx.author.display_avatar.url)
-            embed.description = (
-                f"{bilgi_kutusu(('👤', _t("Kullanıcı"), f'{uye.display_name} (`{uye.id}`)'), ('🔨', _t("Moderatör"), ctx.author.mention), ('📝', 'Sebep', sebep))}"
+            embed.description = bilgi_kutusu(
+                ('👤', _t("Kullanıcı"), f'{uye.display_name} (`{uye.id}`)'),
+                ('🔨', _t("Moderatör"), ctx.author.mention),
+                ('📝', 'Sebep', sebep),
             )
             embed.set_footer(text=_t("MezarBot • Moderasyon"))
             await ctx.send(embed=embed)

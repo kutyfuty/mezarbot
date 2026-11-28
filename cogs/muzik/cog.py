@@ -5,10 +5,16 @@ bakım döngüleri (panel ilerleme çubuğu, boşta/yalnız kalınca ayrılma, y
 Temizlik TEK yerde: Muzik._cleanup_guild() (AGENTS.md).
 """
 import asyncio
+from collections import Counter
+import ctypes
+import gc
 import logging
 import os
 import random
+import re
+import subprocess
 import time
+import tracemalloc
 
 import discord
 from discord import app_commands
@@ -30,32 +36,70 @@ from dil import _t, dil_ayarla, dilli_gorev
 
 logger = logging.getLogger('MezarBot.Muzik')
 
-PANEL_ARALIGI = 12          # sn — çalarken ilerleme çubuğu güncelleme sıklığı (rate limit dostu)
-PANEL_MIN_ARALIK = 2.0      # iki panel düzenlemesi arası en az süre (olaylar birleştirilir)
+PANEL_ARALIGI = 20          # sn — çalarken ilerleme çubuğu güncelleme sıklığı (rate limit dostu)
+PANEL_MIN_ARALIK = 3.5      # iki panel düzenlemesi arası en az süre (olaylar birleştirilir)
 SES_ADIMI = 10
 ISTEK_BEKLEME = 3.0         # istek kanalında kullanıcı başına mesaj aralığı
 YENIDEN_BAGLANMA_ARALIGI = 120
 SORGU_UZUNLUK = 500
+_BELLEK_KIRP_ARALIGI = 180  # sn — boş/uzun oturum sonrası glibc heap sayfalarını iade et
+_BELLEK_RAPOR_ESIK_MB = 220
+_BELLEK_RAPOR_ARALIGI = 1800
+
+_LIBC = None
+try:
+    _LIBC = ctypes.CDLL("libc.so.6")
+except OSError:
+    pass
+
+
+def _rss_mb():
+    try:
+        with open("/proc/self/status", encoding="utf-8") as f:
+            for satir in f:
+                if satir.startswith("VmRSS:"):
+                    return int(satir.split()[1]) / 1024.0
+    except OSError:
+        pass
+    return 0.0
+
+
+def _bellek_kirp():
+    """Python GC + glibc malloc_trim(0): serbest kalan bellek sayfalarını işletim sistemine geri verir."""
+    gc.collect()
+    if _LIBC is not None:
+        try:
+            _LIBC.malloc_trim(0)
+        except Exception:
+            pass
 
 
 def js_ortamlarini_denetle():
-    """yt-dlp'nin YouTube JS challenge çözümü için desteklenen bir JS çalışma ortamı var mı? Log'a yazar."""
-    try:
-        from yt_dlp.globals import supported_js_runtimes
-    except ImportError:
-        return
+    """yt-dlp'nin YouTube JS challenge çözümü için JS çalışma ortamını yt_dlp import ETMEDEN denetler."""
+    min_surumler = {"deno": (2, 0, 0), "node": (22, 0, 0)}
     uygunlar = []
     for ad, ayar in YTDLP_JS_CALISMA_ORTAMLARI.items():
-        sinif = supported_js_runtimes.value.get(ad)
-        bilgi = sinif(path=ayar.get('path')).info if sinif else None
-        if bilgi and bilgi.supported:
-            uygunlar.append(f"{ad} {bilgi.version} ({bilgi.path})")
-        elif bilgi:
-            logger.warning(f"JS çalışma ortamı {ad} {bilgi.version} ({bilgi.path}) bu yt-dlp sürümü için çok eski, kullanılamıyor.")
+        yol = ayar.get('path')
+        if not yol:
+            continue
+        try:
+            res = subprocess.run([yol, "--version"], capture_output=True, text=True, timeout=5)
+            satir = (res.stdout or res.stderr or "").strip().splitlines()[0] if res.returncode == 0 else ""
+        except (OSError, subprocess.SubprocessError, IndexError):
+            continue
+        m = re.search(r"(\d+)\.(\d+)\.(\d+)", satir)
+        if not m:
+            continue
+        surum_t = tuple(int(x) for x in m.groups())
+        surum_s = ".".join(m.groups())
+        if surum_t >= min_surumler.get(ad, (0, 0, 0)):
+            uygunlar.append(f"{ad} {surum_s} ({yol})")
+        else:
+            logger.warning(f"JS çalışma ortamı {ad} {surum_s} ({yol}) eski olabilir.")
     if uygunlar:
         logger.info("✅ yt-dlp JS çalışma ortamı: " + ", ".join(uygunlar))
     else:
-        logger.warning("⚠️ yt-dlp için desteklenen JS çalışma ortamı yok (Node>=22 / Deno>=2.3 / Bun>=1.2.11). "
+        logger.warning("⚠️ yt-dlp için desteklenen JS çalışma ortamı yok (Node>=22 / Deno>=2.0). "
                        "YouTube'da bazı videolar çalınamayabilir. config.json → node_yolu / deno_yolu.")
 
 
@@ -165,6 +209,8 @@ class Muzik(commands.Cog):
         self._istek_son = {}
         self._baslangic_yapildi = False
         self._arka_gorevler = set()
+        self._son_bellek_kirp = time.monotonic()
+        self._son_bellek_rapor = 0.0
 
     # ══════════════════════════════════════════════
     #  YAŞAM DÖNGÜSÜ
@@ -353,6 +399,7 @@ class Muzik(commands.Cog):
         if mesaj is not None:
             try:
                 await mesaj.edit(embed=embed, view=gorunum)
+                self._panel_son[gid] = time.monotonic()
                 return
             except discord.NotFound:
                 self.paneller.pop(gid, None)
@@ -471,6 +518,9 @@ class Muzik(commands.Cog):
                     await kanal.send(sebep, delete_after=20)
                 except discord.HTTPException:
                     pass
+        if not self.oynaticilar:
+            _bellek_kirp()
+            self._son_bellek_kirp = time.monotonic()
 
     async def _durdur(self, guild):
         """⏹️: 7/24 modunda kanalda kalır (kuyruk temizlenir), değilse ayrılır."""
@@ -832,10 +882,16 @@ class Muzik(commands.Cog):
             return await gizli(_t("❌ Şu an çalan bir şey yok. `/oynat` ile başla."))
 
         if eylem == "atla":
-            await interaction.response.defer()
+            try:
+                await interaction.response.defer()
+            except discord.NotFound:
+                return
             metin = await self._atla_istegi(uye, oyn)
             if not metin.startswith("⏭️"):
-                await interaction.followup.send(metin, ephemeral=True)
+                try:
+                    await interaction.followup.send(metin, ephemeral=True)
+                except discord.HTTPException:
+                    pass
             return
 
         hata = self._kontrol_hatasi(uye, dj_gerekli=True)
@@ -845,7 +901,10 @@ class Muzik(commands.Cog):
         mesaj = None
         yavas = eylem in ("filtre", "onceki", "durdur", "sesazalt", "sesartir")
         if yavas:
-            await interaction.response.defer()
+            try:
+                await interaction.response.defer()
+            except discord.NotFound:
+                return
         vc = guild.voice_client
         if eylem == "duraklat":
             if vc and vc.is_paused():
@@ -1443,8 +1502,9 @@ class Muzik(commands.Cog):
         embed = discord.Embed(color=MUZIK_RENGI, title=_t("⚙️ Müzik Ayarları"))
         embed.add_field(name=_t("🎚️ DJ rolü"), value=f"<@&{a['dj_rol_id']}>" if a['dj_rol_id'] else _t("Kapalı (herkes kontrol eder)"))
         oylama = bool(a['dj_rol_id'] or a['oylama_aktif'])
+        oylama_durum = _t("Açık") if oylama else _t("Kapalı")
         embed.add_field(name=_t("🗳️ Oylamalı atla"),
-                        value=f"{_t("Açık") if oylama else _t("Kapalı")} · %{int(a['oylama_orani'] * 100)}"
+                        value=f"{oylama_durum} · %{int(a['oylama_orani'] * 100)}"
                               + (_t(" (DJ rolü ayarlı → otomatik)") if a['dj_rol_id'] and not a['oylama_aktif'] else ""))
         embed.add_field(name=_t("🔊 Ses"), value=_t("Varsayılan %{a} · Son %{d3}", a=a['varsayilan_ses'], d3=a['son_ses'] if a['son_ses'] is not None else '—'))
         embed.add_field(name=_t("🌙 7/24 modu"), value=_t("Açık") if a['surekli_mod'] else _t("Kapalı"))
@@ -1645,10 +1705,12 @@ class Muzik(commands.Cog):
 
     @tasks.loop(seconds=PANEL_ARALIGI)
     async def panel_dongusu(self):
+        simdi = time.monotonic()
         for gid, oyn in list(self.oynaticilar.items()):
             vc = oyn.vc
             if oyn.simdiki is not None and vc is not None and vc.is_playing():
-                await self.panel_guncelle(gid)
+                if simdi - self._panel_son.get(gid, 0.0) >= PANEL_ARALIGI - 1.5:
+                    await self.panel_guncelle(gid)
 
     @panel_dongusu.before_loop
     async def _panel_once(self):
@@ -1681,6 +1743,34 @@ class Muzik(commands.Cog):
             if oyn.simdiki is None and not oyn.caliyor_mu() and not oyn.mesgul_mu() and not surekli \
                     and simdi - oyn.son_aktivite > zaman_asimi:
                 await self._cleanup_guild(gid, sebep=_t("💤 Bir süredir boştayım, kanaldan ayrıldım."))
+        if simdi - self._son_bellek_kirp >= _BELLEK_KIRP_ARALIGI:
+            self._son_bellek_kirp = simdi
+            _bellek_kirp()
+            rss = _rss_mb()
+            if rss >= _BELLEK_RAPOR_ESIK_MB and (simdi - self._son_bellek_rapor >= _BELLEK_RAPOR_ARALIGI):
+                self._son_bellek_rapor = simdi
+                self._bellek_raporla(rss)
+
+    def _bellek_raporla(self, rss):
+        try:
+            tm_info = "kapalı"
+            top_tm = []
+            if tracemalloc.is_tracing():
+                cur, peak = tracemalloc.get_traced_memory()
+                tm_info = f"{cur / 1048576:.1f}/{peak / 1048576:.1f} MB"
+                for s in tracemalloc.take_snapshot().statistics("lineno")[:5]:
+                    top_tm.append(f"{os.path.basename(s.traceback[0].filename)}:{s.traceback[0].lineno}={s.size / 1048576:.1f}MB")
+            tipler = Counter(type(o).__name__ for o in gc.get_objects()).most_common(5)
+            gorev_say = sum(len(o._gorevler) for o in self.oynaticilar.values())
+            logger.info(
+                f"📊 Bellek raporu: VmRSS={rss:.1f} MB | tracemalloc={tm_info} | "
+                f"oyn={len(self.oynaticilar)} panel={len(self.paneller)} views={len(self.panel_gorunumleri)} "
+                f"vc={len(self.bot.voice_clients)} msgs={len(self.bot.cached_messages)} "
+                f"gorev={gorev_say}+{len(self._arka_gorevler)} | "
+                f"tm=[{', '.join(top_tm)}] | gc={tipler}"
+            )
+        except Exception as e:
+            logger.debug(f"Bellek raporu hatası: {e}")
 
     @bakim_dongusu.before_loop
     async def _bakim_once(self):

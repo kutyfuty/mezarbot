@@ -18,7 +18,7 @@ import time
 import asyncio
 import logging
 from collections import defaultdict
-from database import db
+from database import db, db_kilidi
 from arayuz import sayi_formatla, Renkler
 from dil import _t
 
@@ -32,32 +32,40 @@ class SesAktivite(commands.Cog):
         self.bot = bot
         # user_id -> {guild_id, kanal_id, giris_ts}
         self._aktif = {}
+        # guild_id -> set(kanal_id) (boş veya yoksa tüm kanallar izlenir)
+        self._kanal_ayar_cache = {}
         self._init_db()
 
     # ── DB ─────────────────────────────────────────────────────
     def _init_db(self):
-        c = db.cursor()
-        c.execute("""
-            CREATE TABLE IF NOT EXISTS ses_aktivite (
-                id          INTEGER PRIMARY KEY AUTOINCREMENT,
-                user_id     INTEGER NOT NULL,
-                guild_id    INTEGER NOT NULL,
-                kanal_id    INTEGER NOT NULL,
-                giris_ts    REAL NOT NULL,
-                cikis_ts    REAL NOT NULL,
-                sure_sn     INTEGER NOT NULL
-            )
-        """)
-        c.execute("CREATE INDEX IF NOT EXISTS idx_ses_user_guild ON ses_aktivite(user_id, guild_id)")
-        c.execute("CREATE INDEX IF NOT EXISTS idx_ses_guild_tarih ON ses_aktivite(guild_id, giris_ts)")
-        c.execute("""
-            CREATE TABLE IF NOT EXISTS ses_kanal_ayar (
-                guild_id  INTEGER NOT NULL,
-                kanal_id  INTEGER NOT NULL,
-                PRIMARY KEY (guild_id, kanal_id)
-            )
-        """)
-        db.commit()
+        with db_kilidi:
+            c = db.cursor()
+            c.execute("""
+                CREATE TABLE IF NOT EXISTS ses_aktivite (
+                    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                    user_id     INTEGER NOT NULL,
+                    guild_id    INTEGER NOT NULL,
+                    kanal_id    INTEGER NOT NULL,
+                    giris_ts    REAL NOT NULL,
+                    cikis_ts    REAL NOT NULL,
+                    sure_sn     INTEGER NOT NULL
+                )
+            """)
+            c.execute("CREATE INDEX IF NOT EXISTS idx_ses_user_guild ON ses_aktivite(user_id, guild_id)")
+            c.execute("CREATE INDEX IF NOT EXISTS idx_ses_guild_tarih ON ses_aktivite(guild_id, giris_ts)")
+            c.execute("""
+                CREATE TABLE IF NOT EXISTS ses_kanal_ayar (
+                    guild_id  INTEGER NOT NULL,
+                    kanal_id  INTEGER NOT NULL,
+                    PRIMARY KEY (guild_id, kanal_id)
+                )
+            """)
+            db.commit()
+            c.execute("SELECT guild_id, kanal_id FROM ses_kanal_ayar")
+            ayarlar = defaultdict(set)
+            for r in c.fetchall():
+                ayarlar[r['guild_id']].add(r['kanal_id'])
+            self._kanal_ayar_cache = dict(ayarlar)
 
     # ── Event ──────────────────────────────────────────────────
     @commands.Cog.listener()
@@ -65,21 +73,11 @@ class SesAktivite(commands.Cog):
         # Botları sayma
         if member.bot:
             return
-        # Sunucu ayarı: belirli kanallar mı izlenecek?
-        def _izinli_kanal_mi(kanal_id):
-            c = db.cursor()
-            c.execute("SELECT 1 FROM ses_kanal_ayar WHERE guild_id = ? AND kanal_id = ?",
-                      (member.guild.id, kanal_id))
-            row = c.fetchone()
-            if row:
-                return True
-            # Hiç ayar yoksa TÜM kanalları izle
-            c.execute("SELECT COUNT(*) as n FROM ses_kanal_ayar WHERE guild_id = ?", (member.guild.id,))
-            return c.fetchone()['n'] == 0
+        izinli = self._kanal_ayar_cache.get(member.guild.id)
 
         # Giriş
         if after.channel and (not before.channel or before.channel.id != after.channel.id):
-            if not _izinli_kanal_mi(after.channel.id):
+            if izinli and after.channel.id not in izinli:
                 return
             self._aktif[member.id] = {
                 'guild_id': member.guild.id,
@@ -92,16 +90,21 @@ class SesAktivite(commands.Cog):
             session = self._aktif.pop(member.id, None)
             if not session or session['guild_id'] != member.guild.id:
                 return
-            sure_sn = int(time.time() - session['giris_ts'])
+            cikis_ts = time.time()
+            sure_sn = int(cikis_ts - session['giris_ts'])
             if sure_sn < 5:  # 5 saniyeden kısa giriş-çıkışları loglama (join spam)
                 return
-            c = db.cursor()
-            c.execute("""INSERT INTO ses_aktivite
-                (user_id, guild_id, kanal_id, giris_ts, cikis_ts, sure_sn)
-                VALUES (?, ?, ?, ?, ?, ?)""",
-                (member.id, session['guild_id'], session['kanal_id'],
-                 session['giris_ts'], time.time(), sure_sn))
-            db.commit()
+            uid, gid, kid, giris = member.id, session['guild_id'], session['kanal_id'], session['giris_ts']
+
+            def _kaydet():
+                with db_kilidi:
+                    c = db.cursor()
+                    c.execute("""INSERT INTO ses_aktivite
+                        (user_id, guild_id, kanal_id, giris_ts, cikis_ts, sure_sn)
+                        VALUES (?, ?, ?, ?, ?, ?)""",
+                        (uid, gid, kid, giris, cikis_ts, sure_sn))
+                    db.commit()
+            await asyncio.to_thread(_kaydet)
 
     sesstat_grup = app_commands.Group(name="sesstat", description="Ses kanalı istatistikleri ve süre sıralaması")
 
@@ -122,19 +125,20 @@ class SesAktivite(commands.Cog):
         await interaction.response.defer()
         guild = interaction.guild
         def _q():
-            c = db.cursor()
-            if sure_gun is None:
-                c.execute("""SELECT user_id, SUM(sure_sn) as total, COUNT(*) as sessions
-                             FROM ses_aktivite WHERE guild_id = ?
-                             GROUP BY user_id ORDER BY total DESC LIMIT 10""",
-                          (guild.id,))
-            else:
-                ts = time.time() - sure_gun * 86400
-                c.execute("""SELECT user_id, SUM(sure_sn) as total, COUNT(*) as sessions
-                             FROM ses_aktivite WHERE guild_id = ? AND giris_ts >= ?
-                             GROUP BY user_id ORDER BY total DESC LIMIT 10""",
-                          (guild.id, ts))
-            return c.fetchall()
+            with db_kilidi:
+                c = db.cursor()
+                if sure_gun is None:
+                    c.execute("""SELECT user_id, SUM(sure_sn) as total, COUNT(*) as sessions
+                                 FROM ses_aktivite WHERE guild_id = ?
+                                 GROUP BY user_id ORDER BY total DESC LIMIT 10""",
+                              (guild.id,))
+                else:
+                    ts = time.time() - sure_gun * 86400
+                    c.execute("""SELECT user_id, SUM(sure_sn) as total, COUNT(*) as sessions
+                                 FROM ses_aktivite WHERE guild_id = ? AND giris_ts >= ?
+                                 GROUP BY user_id ORDER BY total DESC LIMIT 10""",
+                              (guild.id, ts))
+                return c.fetchall()
         rows = await asyncio.to_thread(_q)
         e = discord.Embed(title=baslik, color=Renkler.MUZIK if hasattr(Renkler, 'MUZIK') else 0x9B59B6)
         if not rows:
@@ -169,22 +173,23 @@ class SesAktivite(commands.Cog):
         target = üye or interaction.user
         await interaction.response.defer()
         def _q():
-            c = db.cursor()
-            c.execute("""SELECT SUM(sure_sn) as total, COUNT(*) as sessions,
-                                MIN(giris_ts) as ilk, MAX(giris_ts) as son
-                         FROM ses_aktivite WHERE guild_id = ? AND user_id = ?""",
-                      (interaction.guild.id, target.id))
-            toplam = c.fetchone()
-            ts = time.time() - 7 * 86400
-            c.execute("""SELECT SUM(sure_sn) as hafta FROM ses_aktivite
-                         WHERE guild_id = ? AND user_id = ? AND giris_ts >= ?""",
-                      (interaction.guild.id, target.id, ts))
-            hafta = c.fetchone()['hafta'] or 0
-            c.execute("""SELECT kanal_id, SUM(sure_sn) as t FROM ses_aktivite
-                         WHERE guild_id = ? AND user_id = ?
-                         GROUP BY kanal_id ORDER BY t DESC LIMIT 5""",
-                      (interaction.guild.id, target.id))
-            return toplam, hafta, c.fetchall()
+            with db_kilidi:
+                c = db.cursor()
+                c.execute("""SELECT SUM(sure_sn) as total, COUNT(*) as sessions,
+                                    MIN(giris_ts) as ilk, MAX(giris_ts) as son
+                             FROM ses_aktivite WHERE guild_id = ? AND user_id = ?""",
+                          (interaction.guild.id, target.id))
+                toplam = c.fetchone()
+                ts = time.time() - 7 * 86400
+                c.execute("""SELECT SUM(sure_sn) as hafta FROM ses_aktivite
+                             WHERE guild_id = ? AND user_id = ? AND giris_ts >= ?""",
+                          (interaction.guild.id, target.id, ts))
+                hafta = c.fetchone()['hafta'] or 0
+                c.execute("""SELECT kanal_id, SUM(sure_sn) as t FROM ses_aktivite
+                             WHERE guild_id = ? AND user_id = ?
+                             GROUP BY kanal_id ORDER BY t DESC LIMIT 5""",
+                          (interaction.guild.id, target.id))
+                return toplam, hafta, c.fetchall()
         toplam, hafta_sure, top_kanal = await asyncio.to_thread(_q)
 
         e = discord.Embed(title=_t("🎙️ {display_name} — Ses İstatistikleri", display_name=target.display_name),
@@ -216,13 +221,18 @@ class SesAktivite(commands.Cog):
     async def slash_kanal_ayar(self, interaction: discord.Interaction, kanal: discord.VoiceChannel = None):
         await interaction.response.defer()
         def _q():
-            c = db.cursor()
-            c.execute("DELETE FROM ses_kanal_ayar WHERE guild_id = ?", (interaction.guild.id,))
-            if kanal:
-                c.execute("INSERT INTO ses_kanal_ayar (guild_id, kanal_id) VALUES (?, ?)",
-                          (interaction.guild.id, kanal.id))
-            db.commit()
+            with db_kilidi:
+                c = db.cursor()
+                c.execute("DELETE FROM ses_kanal_ayar WHERE guild_id = ?", (interaction.guild.id,))
+                if kanal:
+                    c.execute("INSERT INTO ses_kanal_ayar (guild_id, kanal_id) VALUES (?, ?)",
+                              (interaction.guild.id, kanal.id))
+                db.commit()
         await asyncio.to_thread(_q)
+        if kanal:
+            self._kanal_ayar_cache[interaction.guild.id] = {kanal.id}
+        else:
+            self._kanal_ayar_cache.pop(interaction.guild.id, None)
         msg = _t("✅ Artık **tüm** ses kanalları izleniyor.") if not kanal else _t("✅ Sadece {mention} izleniyor.", mention=kanal.mention)
         await interaction.followup.send(msg)
 
@@ -231,10 +241,11 @@ class SesAktivite(commands.Cog):
     async def slash_sifirla(self, interaction: discord.Interaction):
         await interaction.response.defer()
         def _q():
-            c = db.cursor()
-            c.execute("DELETE FROM ses_aktivite WHERE guild_id = ?", (interaction.guild.id,))
-            db.commit()
-            return c.rowcount
+            with db_kilidi:
+                c = db.cursor()
+                c.execute("DELETE FROM ses_aktivite WHERE guild_id = ?", (interaction.guild.id,))
+                db.commit()
+                return c.rowcount
         n = await asyncio.to_thread(_q)
         await interaction.followup.send(_t("🗑️ {n} ses aktivite kaydı silindi.", n=n))
 

@@ -14,6 +14,7 @@ import os
 import signal
 import ssl
 import sys
+import tracemalloc
 
 import aiohttp
 import discord
@@ -111,7 +112,7 @@ kancalari_kur()   # buton/menü/modal/olaylar sunucunun dilinde çalışsın
 # Varsayılan: @everyone/@here ve rol etiketi asla tetiklenmez (yapay zekâ yanıtı, kullanıcı metni yankısı vb.);
 # bilerek etiketleyen yer (ör. /yaz, yetkisi olana) gönderimde kendi AllowedMentions'ını verir.
 bot = commands.Bot(command_prefix=PREFIX, intents=intents, help_command=None, owner_id=SAHIP_ID,
-                   chunk_guilds_at_startup=False, tree_cls=DilAgaci,
+                   chunk_guilds_at_startup=False, max_messages=200, tree_cls=DilAgaci,
                    allowed_mentions=discord.AllowedMentions(everyone=False, roles=False, users=True, replied_user=True))
 
 # Yüklenecek Vagonlar
@@ -126,7 +127,7 @@ else:
     vagonlar = [
         'cogs.yonetim', 'cogs.yapayzeka', 'cogs.muzik', 'cogs.yardim',
         'cogs.ses_aktivite', 'cogs.durum_rotator',
-        'cogs.ozel_oda', 'cogs.sunucu_onay'
+        'cogs.ozel_oda'
     ]
     vagonlar += [c for c in EK_COGLAR if c not in vagonlar]   # config.json → ek_coglar (kuruluma özel)
 
@@ -157,6 +158,16 @@ async def on_ready():
         await kalici_durumu_yukle(bot)
 
     logger.info(f'{bot.user.name} hazir! {len(bot.guilds)} sunucu | {sum(g.member_count or 0 for g in bot.guilds)} kullanici')
+
+
+def _ic_hata(error):
+    """HybridCommandError → CommandInvokeError → asıl istisna zincirini açar."""
+    for _ in range(4):
+        ic = getattr(error, "original", None)
+        if ic is None:
+            break
+        error = ic
+    return error
 
 
 @bot.event
@@ -202,6 +213,11 @@ async def on_command_error(ctx, error):
     # Check hatası (yönetici / VIP kontrolü vb.)
     elif isinstance(error, commands.CheckFailure):
         await ctx.send(_t("🚫 Bu komut için yetkin yok! (Sunucu yöneticisi — *Yönetici* / *Sunucuyu Yönet* yetkisi — gerekir)"), delete_after=5)
+    # Etkileşim süresi dolmuş / başka bir süreç yanıtlamış (10062 / 40060): yanıt gönderilemez
+    elif ctx.interaction is not None and getattr(_ic_hata(error), "code", None) in (10062, 40060):
+        yas = (discord.utils.utcnow() - ctx.interaction.created_at).total_seconds()
+        logger.warning(f"Etkileşim yanıtlanamadı ({ctx.command}, kod {_ic_hata(error).code}, etkileşim yaşı {yas:.1f} sn). "
+                       f"Yaş < 3 sn ise aynı token başka bir yerde de çalışıyor olabilir.")
     # Diğer hatalar
     else:
         logger.error(f"Komut Hatası ({ctx.command}): {error}", exc_info=True)
@@ -245,20 +261,23 @@ async def on_tree_error(interaction: discord.Interaction, error: app_commands.Ap
 async def _kapat(sinyal):
     """SIGTERM/SIGINT: botu düzgün kapat. Bot.close() cog'ları kaldırır → ekonomi XP buffer'ı DB'ye yazılır."""
     logger.info(f"{sinyal.name} alındı, bot kapatılıyor...")
-    await bot.close()
+    try:
+        await bot.close()
+    except AttributeError as e:
+        # aiohttp bağlayıcısı zaten kapanmışsa ('NoneType' ... '_abort') kapanış zaten tamam; yakalanmamış görev hatası üretme
+        logger.debug(f"Kapanışta zararsız aiohttp hatası: {e}")
 
 
 async def main(token):
     # ── Discord.py SSL Connector ──
-    # Cloudflare HTTP/2 connection coalescing bazen hostname mismatch'e yol açıyor.
-    # force_close=True: bağlantı havuzu tekrar kullanımını kapatır, her istek temiz bağlantı açar.
+    # Keep-alive havuzu ile TLS el sıkışma yükü azaltılır; eski bağlantılar 15 sn'de kapanır.
     _ssl_ctx = ssl.create_default_context()   # sistem CA deposu
     if certifi:
         _ssl_ctx.load_verify_locations(certifi.where())
     bot.http.connector = aiohttp.TCPConnector(
-        ssl=_ssl_ctx, force_close=True, enable_cleanup_closed=True
+        ssl=_ssl_ctx, limit=30, keepalive_timeout=15, ttl_dns_cache=300, enable_cleanup_closed=True
     )
-    logger.info("🔒 SSL connector (force_close) yapılandırıldı.")
+    logger.info("🔒 SSL connector (keepalive pool) yapılandırıldı.")
 
     loop = asyncio.get_running_loop()
     for sinyal in (signal.SIGTERM, signal.SIGINT):
@@ -276,6 +295,8 @@ async def main(token):
 
 
 def baslat():
+    if not tracemalloc.is_tracing():
+        tracemalloc.start(1)
     loglari_kur()
     tek_ornek_kilidi_al()
 

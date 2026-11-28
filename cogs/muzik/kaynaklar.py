@@ -26,11 +26,11 @@ from dil import _t
 logger = logging.getLogger('MezarBot.Muzik.Kaynak')
 
 ESZAMANLI_CIKARMA = 3
-ISCI_SAYISI = 2
+ISCI_SAYISI = max(1, int(os.getenv("MUZIK_ISCI_SAYISI", "1")))
 TEK_ZAMAN_ASIMI = 30       # tek parça tam çıkarma (sn)
 ARAMA_ZAMAN_ASIMI = 20
-# YouTube "bot doğrulaması" önlemleri: PO token gerektirmeyen yedek istemciler + istek ritmi
-YT_ISTEMCI_YEDEKLERI = ("web_embedded", "tv")
+# YouTube "bot doğrulaması" / 403 yedek istemcileri (ilki Opus 251 desteklemeli — testlerde copy ile denenir)
+YT_ISTEMCI_YEDEKLERI = ("visionos", "tv_simply", "web_embedded")
 YT_MIN_ARALIK = 1.5        # ardışık YouTube isteklerinin başlangıcı arası en az (sn)
 BOT_SOGUMA = 20            # tüm istemciler bot doğrulamasına takılırsa YouTube isteklerini bu kadar yavaşlat (sn)
 SC_ADAY_SAYISI = 8         # SoundCloud yedeğinde aranan aday
@@ -85,6 +85,10 @@ def _ydl_secenekler(istemci=None, yedek_format=False):
     secenek = {**ydl_opts, 'format': YT_YEDEK_FORMAT} if yedek_format else dict(ydl_opts)
     if istemci:
         secenek['extractor_args'] = {'youtube': {'player_client': [istemci]}}
+    elif not _COOKIE_YOLU:
+        # Çerezsiz ortamda yt-dlp varsayılanı (tv_samsung) DASH/18 URL'lerinde 403 döndürebilir;
+        # visionos doğrudan Opus 251 (canlıda m3u8), tv_simply yedekte 18/HLS sağlar.
+        secenek['extractor_args'] = {'youtube': {'player_client': ['tv_simply', 'visionos'] if yedek_format else ['visionos', 'tv_simply']}}
     return secenek
 
 # ── URL kalıpları ──

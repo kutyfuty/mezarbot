@@ -249,7 +249,10 @@ def saf_mantik():
 
     # DAVE (davey <0.2) uyumluluk koruması
     from cogs.muzik.cog import dave_uyumluluk_sorunu
-    for req_yol in ("requirements.txt", os.path.join("deploy", "muzik-bot", "requirements.txt")):
+    req_yollari = [p for p in ("requirements.txt", os.path.join("deploy", "muzik-bot", "requirements.txt"))
+                   if os.path.isfile(os.path.join(BOT_DIZINI, p))]
+    kontrol(bool(req_yollari), "requirements.txt dosyası bulunamadı")
+    for req_yol in req_yollari:
         with open(os.path.join(BOT_DIZINI, req_yol), encoding="utf-8") as req_f:
             satirlar = [s.strip() for s in req_f if s.strip() and not s.lstrip().startswith("#")]
         davey_satirlari = [s for s in satirlar if s.lower().startswith("davey")]
@@ -678,7 +681,7 @@ async def durum_makinesi():
     ton_uret(uzun, 120, ["-c:a", "libopus", "-b:a", "96k"])
 
     import muzik_veritabani as mdb
-    kontrol(mdb.muzik_ayar_al(999)["varsayilan_ses"] == 60, "yeni sunucularda varsayılan ses %60")
+    kontrol(mdb.muzik_ayar_al(999)["varsayilan_ses"] == 100, "yeni sunucularda varsayılan ses %100 (kayıpsız Opus)")
     mdb.muzik_ayar_guncelle(50, varsayilan_ses=100)   # doğrudan aktarım (-c:a copy) testi %100 ister
     oyn, vc, cog = sahte_ortam(mdb.muzik_ayar_al(50), kare_suresi=0.002, radyo_dosyasi=ton3, gid=50)
     p1 = Parca(sorgu=ton1, baslik="Ton 1", sure=6)
@@ -847,7 +850,7 @@ async def gercek_akis(cozucu):
     rc, _, err = calistir(args, 5)
     kontrol(rc == 0, "sarma (-ss 95) + copy → çıkış kodu 0")
 
-    # 403 kurtarma: yedek istemcinin (web_embedded) URL'si de FFmpeg'le çalınabilmeli
+    # 403 kurtarma: yedek istemcinin (YT_ISTEMCI_YEDEKLERI[0]) URL'si de FFmpeg'le çalınabilmeli
     from cogs.muzik.kaynaklar import YT_ISTEMCI_YEDEKLERI
     p2 = Parca(sorgu=p.sorgu)
     await cozucu.coz(p2, zorla=True, istemci=YT_ISTEMCI_YEDEKLERI[0])

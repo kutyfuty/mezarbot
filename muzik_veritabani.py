@@ -27,7 +27,7 @@ _AYAR_SEMASI = {
     'dj_rol_id':              ("INTEGER", None),        # None = DJ sistemi kapalı (herkes kontrol eder)
     'oylama_aktif':           ("INTEGER DEFAULT 0", 0),  # DJ rolü olmasa da oylamalı atla
     'oylama_orani':           ("REAL DEFAULT 0.5", 0.5),  # dinleyicilerin ne kadarı oy vermeli (0.1–1.0)
-    'varsayilan_ses':         ("INTEGER DEFAULT 60", 60),   # %100 çok yüksek geliyordu (sahibin isteği)
+    'varsayilan_ses':         ("INTEGER DEFAULT 100", 100),   # %100 = kayıpsız Opus aktarımı (yeniden kodlama yok)   # %100 çok yüksek geliyordu (sahibin isteği)
     'son_ses':                ("INTEGER", None),        # en son ayarlanan ses (hatırlanır); None → varsayılan
     'surekli_mod':            ("INTEGER DEFAULT 0", 0),  # 7/24: boşta/yalnızken kanaldan çıkma
     'otomatik_oynatma':       ("INTEGER DEFAULT 0", 0),  # sıra bitince benzer parçalarla devam

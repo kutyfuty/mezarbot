@@ -99,11 +99,35 @@ def ffmpeg_argumanlari(akis_url, basliklar, konum, af_zinciri, kopya, canli=Fals
     return " ".join(once), " ".join(sonra)
 
 
+class _GuvenliFFmpegOpusAudio(discord.FFmpegOpusAudio):
+    """discord.py 2.7.1 FFmpegAudio._pipe_reader EOF hatasını düzeltir (b'' dönüşünde CPU/read döngüsü)."""
+
+    def _pipe_reader(self, dest):
+        while self._process:
+            stderr = self._stderr
+            if stderr is None:
+                return
+            try:
+                data = stderr.read(self.BLOCKSIZE)
+            except Exception:
+                return
+            if not data:
+                return
+            try:
+                dest.write(data)
+            except Exception:
+                try:
+                    stderr.close()
+                except Exception:
+                    pass
+                return
+
+
 def opus_kaynagi_olustur(akis_url, basliklar, konum, af_zinciri, kopya, canli, tampon):
     once, sonra = ffmpeg_argumanlari(akis_url, basliklar, konum, af_zinciri, kopya, canli)
     # DİKKAT: discord.py 2.7.1 player.py → codec in ('opus', 'libopus', 'copy') ise '-c:a copy' seçer!
     # ('libopus' = "kaynak zaten libopus" anlamında). Kodlama için başka bir değer (None) verilmeli.
-    return discord.FFmpegOpusAudio(akis_url, executable=FFMPEG_YOLU, bitrate=OPUS_BIT_HIZI,
+    return _GuvenliFFmpegOpusAudio(akis_url, executable=FFMPEG_YOLU, bitrate=OPUS_BIT_HIZI,
                                    codec='copy' if kopya else None,
                                    before_options=once, options=sonra, stderr=tampon)
 
@@ -125,6 +149,8 @@ class OnbellekliKaynak(discord.AudioSource):
         self._kuyruk = queue.Queue(maxsize=kapasite)
         self._dur = threading.Event()
         self._bitti = threading.Event()
+        self._temizle_kilidi = threading.Lock()
+        self._temizlendi = False
         self._takilma_basi = None
         self._thread = threading.Thread(target=self._oku, daemon=True, name="muzik-tampon")
         self._thread.start()
@@ -191,6 +217,10 @@ class OnbellekliKaynak(discord.AudioSource):
         return True
 
     def cleanup(self):
+        with self._temizle_kilidi:
+            if self._temizlendi:
+                return
+            self._temizlendi = True
         self._dur.set()
         try:
             self._ic.cleanup()   # FFmpeg: kill + wait (zombi yok)
@@ -216,6 +246,20 @@ class OnbellekliKaynak(discord.AudioSource):
     def ffmpeg_kirildi(self):
         """FFmpeg hata/sinyalle bittiyse True (doğal sonda çıkış kodu 0)."""
         return self.ffmpeg_kodu not in (None, 0)
+
+
+def _kaynak_arkaplanda_temizle(kaynak):
+    """FFmpeg cleanup + thread join olay döngüsünü kilitlemesin (executor thread'inde çalışır)."""
+    if kaynak is None:
+        return
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        loop = None
+    if loop is not None and not loop.is_closed():
+        loop.run_in_executor(None, kaynak.cleanup)
+    else:
+        kaynak.cleanup()
 
 
 class Oynatici:
@@ -339,11 +383,11 @@ class Oynatici:
                 return False
             if not await kaynak.hazir_bekle():
                 logger.warning(f"[{self.guild_id}] FFmpeg veri üretmedi: {kaynak.tampon.metin()[-300:]}")
-                kaynak.cleanup()
+                _kaynak_arkaplanda_temizle(kaynak)
                 return False
         vc = self.vc
         if self.kapandi or not vc or not vc.is_connected():
-            kaynak.cleanup()
+            _kaynak_arkaplanda_temizle(kaynak)
             return False
         self.nesil += 1
         nesil = self.nesil
@@ -354,7 +398,7 @@ class Oynatici:
             vc.play(kaynak, after=lambda hata, n=nesil: self._bitti_cb(n, hata))
         except (discord.ClientException, TypeError, OSError) as e:
             logger.error(f"[{self.guild_id}] vc.play hatası: {e}")
-            kaynak.cleanup()
+            _kaynak_arkaplanda_temizle(kaynak)
             return False
         yeni = parca is not self.simdiki
         self.kaynak = kaynak
@@ -385,11 +429,11 @@ class Oynatici:
 
         taze = bool(parca.cozulme_zamani and (time.time() - parca.cozulme_zamani) < 60)
         yedek_aktif = getattr(self.cog.cozucu, "_yt_yedek_format_son", 0.0) > time.monotonic()
-        denemeler = [] if (taze or yedek_aktif) else [(YT_ISTEMCI_YEDEKLERI[0], True)]
-        for cli in YT_ISTEMCI_YEDEKLERI:
-            if (cli, True) not in denemeler:
-                denemeler.append((cli, True))
+        denemeler = [] if (taze or yedek_aktif) else [(None, False)]
         denemeler.append((None, True))
+        for istemci in YT_ISTEMCI_YEDEKLERI:
+            denemeler.append((istemci, istemci != YT_ISTEMCI_YEDEKLERI[0]))
+        denemeler.append((YT_ISTEMCI_YEDEKLERI[0], True))
         for istemci, yedek_fmt in denemeler:
             if self.kapandi or not self.bagli_mi():
                 return False
@@ -400,26 +444,15 @@ class Oynatici:
                     await self.cog.cozucu.coz(parca, zorla=True, istemci=istemci)
             except CozmeHatasi as h:
                 if h.kalici:
-                    break
+                    return False
                 continue
             if await self._cal(parca, konum):
                 if yedek_fmt:
                     yedek_gec = getattr(self.cog.cozucu, "yedek_formata_gec", None)
-                    if istemci and hasattr(self.cog.cozucu, "_yt_yedek_istemci"):
-                        self.cog.cozucu._yt_yedek_istemci = istemci
                     if yedek_gec:
                         yedek_gec()
                     logger.info(f"[{self.guild_id}] 403 sonrası yedek format ({istemci or 'varsayılan'}) ile kurtarıldı: {parca.gosterim(50)}")
                 return True
-        sc_fn = getattr(self.cog.cozucu, "_soundcloud_yedek", None)
-        if sc_fn and not self.kapandi and self.bagli_mi():
-            try:
-                sc_parca = await sc_fn(parca)
-                if sc_parca is not None and await self._cal(parca, konum):
-                    logger.info(f"[{self.guild_id}] YouTube 403 sonrası SoundCloud yedeği ile çalındı: {parca.gosterim(50)}")
-                    return True
-            except Exception as sc_h:
-                logger.warning(f"[{self.guild_id}] SoundCloud 403 yedeği başarısız: {sc_h}")
         return False
 
     def _bitti_cb(self, nesil, hata):
@@ -605,12 +638,12 @@ class Oynatici:
             self._isitilmis = (hedef, kaynak, self._imza(hedef))
             logger.info(f"[{self.guild_id}] Sıradaki akış ısıtıldı: {hedef.gosterim(50)}")
         else:
-            kaynak.cleanup()
+            _kaynak_arkaplanda_temizle(kaynak)
 
     def _isitilmis_iptal(self):
         isitilmis, self._isitilmis = self._isitilmis, None
         if isitilmis:
-            isitilmis[1].cleanup()
+            _kaynak_arkaplanda_temizle(isitilmis[1])
 
     async def _otomatik_arkaplan(self):
         if self.kuyruk.bos_mu() and await self._otomatik_doldur(self.simdiki):
@@ -760,7 +793,7 @@ class Oynatici:
         if vc and (vc.is_playing() or vc.is_paused()):
             vc.stop()   # discord.py ses thread'i kaynak.cleanup() → FFmpeg kill + wait (zombi yok)
         elif self.kaynak is not None:
-            self.kaynak.cleanup()
+            _kaynak_arkaplanda_temizle(self.kaynak)
         self.kaynak = None
         self.simdiki = None
         self.kuyruk.temizle()

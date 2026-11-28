@@ -13,6 +13,8 @@ stdin kapanınca süreç biter. Bu dosya paket içinden import EDİLMEZ (veritab
 kaynaklar.IsciHavuzu tarafından `python isci.py` olarak başlatılır.
 """
 import contextlib
+import ctypes
+import gc
 import json
 import os
 import re
@@ -211,6 +213,21 @@ def main():
             yaz({"id": istek.get("id"), "ok": False, "hata": str(e)[:2000], "tur": type(e).__name__,
                  "http_status": getattr(e, "http_status", None)})
 
+    sayac = 0
+    libc = None
+    try:
+        libc = ctypes.CDLL("libc.so.6")
+    except OSError:
+        libc = None
+
+    def _bellek_kirp():
+        gc.collect()
+        if libc is not None:
+            try:
+                libc.malloc_trim(0)
+            except Exception:
+                pass
+
     for satir in sys.stdin:
         satir = satir.strip()
         if not satir:
@@ -219,7 +236,10 @@ def main():
             istek = json.loads(satir)
         except json.JSONDecodeError:
             continue
+        sayac += 1
         havuz.submit(calistir, istek)
+        if sayac % 10 == 0:
+            havuz.submit(_bellek_kirp)
     havuz.shutdown(wait=False, cancel_futures=True)
 
 

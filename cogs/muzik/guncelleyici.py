@@ -27,13 +27,15 @@ BOSTA_BEKLEME_SINIRI = 6 * 3600
 PIP_ZAMAN_ASIMI = 300
 DURUM_ANAHTARI = "ytdlp_son_kontrol"
 
+try:
+    _BASLANGIC_SURUM = importlib.metadata.version("yt-dlp")
+except importlib.metadata.PackageNotFoundError:
+    _BASLANGIC_SURUM = "?"
+
 
 def calisan_surum():
-    try:
-        from yt_dlp.version import __version__
-        return __version__
-    except ImportError:
-        return "?"
+    """Bu sürecin başladığı andaki yt-dlp sürümü (ana süreçte yt_dlp modülünü import etmez)."""
+    return _BASLANGIC_SURUM
 
 
 def kurulu_surum():

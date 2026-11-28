@@ -2,19 +2,21 @@ import datetime
 import os
 import sqlite3
 import logging
+import threading
 # DB: bot dizinine göre mutlak yol; SAHIP_ID ve ESKI_EKONOMI_SUNUCU_ID: config.json
 from yapilandirma import DB_DOSYA, SAHIP_ID, ESKI_EKONOMI_SUNUCU_ID
 
 logger = logging.getLogger('MezarBot.DB')
 
-# Ana bağlantı (check_same_thread=False — asyncio tek thread'de çalışır)
+# Ana bağlantı (check_same_thread=False — to_thread kullanımlarında db_kilidi ile senkronize edilir)
 db = sqlite3.connect(DB_DOSYA, check_same_thread=False)
 db.row_factory = sqlite3.Row
+db_kilidi = threading.RLock()
 # WAL modu: okuma/yazma çakışmalarını azaltır, performansı artırır
 db.execute("PRAGMA journal_mode=WAL")
 db.execute("PRAGMA synchronous=NORMAL")
-db.execute("PRAGMA cache_size=-64000")       # 64 MB sayfa önbelleği (disk okumalarını RAM'e taşır)
-db.execute("PRAGMA mmap_size=268435456")     # 256 MB memory-mapped I/O (sıfır kopyalama bellek eşleme)
+db.execute("PRAGMA cache_size=-16000")       # 16 MB sayfa önbelleği (1 GB RAM konteyner dostu)
+db.execute("PRAGMA mmap_size=33554432")      # 32 MB memory-mapped I/O
 db.execute("PRAGMA temp_store=MEMORY")       # Geçici tablolar ve sıralamalar disk yerine RAM'de çalışır
 db.execute("PRAGMA busy_timeout=5000")       # Eşzamanlı yazmada kilit hatası almadan 5 sn tolerans
 

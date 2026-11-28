@@ -84,9 +84,11 @@ def calma_embedi(oyn):
 
     gecen = oyn.konum()
     toplam = sure_metni(p.sure) if p.sure else "CANLI"
+    ses_ikon = '🔇' if oyn.ses == 0 else '🔉' if oyn.ses < 60 else '🔊'
+    ses_yazi = _t("**%{ses}**", ses=oyn.ses)
     satirlar = [
         ilerleme_cubugu(gecen, p.sure, 18),
-        f"`{sure_metni(gecen)} / {toplam}`  ·  {'🔇' if oyn.ses == 0 else '🔉' if oyn.ses < 60 else '🔊'} {_t("**%{ses}**", ses=oyn.ses)}"
+        f"`{sure_metni(gecen)} / {toplam}`  ·  {ses_ikon} {ses_yazi}"
         + (f"  ·  🎤 {_temiz(p.sanatci, 40)}" if p.sanatci and p.sanatci.casefold() not in (p.baslik or "").casefold() else ""),
     ]
     if oyn.otomatik_duraklatildi:
@@ -210,16 +212,14 @@ class MuzikPaneli(discord.ui.View):
         self.butonlar = {}
         for eylem, emoji, satir, stil in (
             ("onceki", "⏮️", 0, S.secondary), ("duraklat", "⏸️", 0, S.primary), ("atla", "⏭️", 0, S.secondary),
-            ("durdur", "⏹️", 0, S.danger), ("dongu", "🔁", 0, S.secondary),
-            ("karistir", "🔀", 1, S.secondary), ("sesazalt", "🔉", 1, S.secondary), ("sesartir", "🔊", 1, S.secondary),
-            ("kuyruk", "📜", 1, S.secondary),
-        ):
+            ("durdur", "⏹️", 0, S.danger), ("karistir", "🔀", 0, S.secondary),
+        ):   # ses (🔉/🔊), kuyruk (📜) ve döngü (🔁) butonları kaldırıldı — komutlarla hâlâ kullanılabilir
             b = _PanelButonu(eylem, emoji, satir, stil)
             self.butonlar[eylem] = b
             self.add_item(b)
         # Filtre menüsü ve 🎤 butonu kaldırıldı (efektler sunulmuyor; sözler panelin içinde).
-        self.butonlar["otomatik"] = _PanelButonu("otomatik", "📻", 2, S.secondary, _t("Otomatik: Kapalı"))
-        self.butonlar["favori"] = _PanelButonu("favori", "❤️", 2, S.secondary, _t("Favorilerime ekle"))
+        self.butonlar["otomatik"] = _PanelButonu("otomatik", "📻", 1, S.secondary, _t("Otomatik: Kapalı"))
+        self.butonlar["favori"] = _PanelButonu("favori", "❤️", 1, S.secondary, _t("Favorilerime ekle"))
         self.add_item(self.butonlar["otomatik"])
         self.add_item(self.butonlar["favori"])
 
@@ -237,13 +237,8 @@ class MuzikPaneli(discord.ui.View):
         dur = oyn.duraklatildi_mi()
         self.butonlar["duraklat"].emoji = "▶️" if dur else "⏸️"
         self.butonlar["duraklat"].style = S.success if dur else S.primary
-        self.butonlar["dongu"].emoji = "🔂" if oyn.dongu == DONGU_SARKI else "🔁"
-        self.butonlar["dongu"].style = (S.success if oyn.dongu == DONGU_SARKI
-                                        else S.primary if oyn.dongu == DONGU_KUYRUK else S.secondary)
         self.butonlar["onceki"].disabled = not aktif or len(oyn.gecmis) == 0
         self.butonlar["karistir"].disabled = not aktif or len(oyn.kuyruk) < 2
-        self.butonlar["sesazalt"].disabled = not aktif or oyn.ses <= 0
-        self.butonlar["sesartir"].disabled = not aktif or oyn.ses >= 150
         self.butonlar["otomatik"].label = _t("Otomatik: {d1}", d1=_t("Açık") if oyn.otomatik else _t("Kapalı"))
         self.butonlar["favori"].label = _t("Favorilerime ekle")   # sunucu dili sonradan değişmiş olabilir
         self.butonlar["otomatik"].style = S.success if oyn.otomatik else S.secondary
