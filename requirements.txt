@@ -1,6 +1,9 @@
 # MezarBot bağımlılıkları (Python >= 3.11; üretimde 3.14 ile çalışıyor)
 # Birebir sürümler için: requirements.lock (venv'den pip freeze)
-discord.py[voice]>=2.7.1,<3
+discord.py>=2.7.1,<3
+# Ses: discord.py[voice] PyNaCl<1.6 ister ama 1.5.0'da iki açık var (PYSEC-2026-1448, PYSEC-2026-3002);
+# discord.py yalnızca Aead/SecretBox kullanır, 1.6.2'de API aynı (2026-11-28 denendi). Bu yüzden [voice] yerine elle.
+PyNaCl>=1.6.2
 # DAVE (ses uçtan uca şifreleme): discord.py 2.7+ sese bağlanmak için ZORUNLU; 0.2.x prepare_transition() API değişikliği discord.py 2.7.1 ile uyumsuz (sessiz ses)
 davey>=0.1.6,<0.2
 audioop-lts>=0.2.1; python_version >= "3.13"
