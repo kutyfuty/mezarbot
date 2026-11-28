@@ -9,11 +9,10 @@ import logging
 from collections import defaultdict, deque
 from typing import Optional
 from database import (db, yonetici_kontrol, sunucu_ayar_al, sunucu_ayar_guncelle,
-                      afk_al, afk_ayarla, afk_kaldir, kelime_oyunu_al, eski_verileri_temizle,
-                      sunucu_dil_al, sunucu_dil_ayarla)
+                      afk_al, afk_ayarla, afk_kaldir, kelime_oyunu_al, eski_verileri_temizle)
 from yapilandirma import GUVENILIR_IDLER, SAHIP_ID
 from arayuz import Renkler, premium_embed, sure_insana_cevir, AYIRICI, bilgi_kutusu, DURUM_TIPLERI
-from dil import _t, dil_zorla
+from dil import _t
 
 logger = logging.getLogger('MezarBot.Yonetim')
 
@@ -31,33 +30,6 @@ def afk_sebep_temizle(sebep):
 
 
 DOKUNULMAZ_MESAJ = "Bu kullanıcıya ceza verilemez, verilmesi teklif dahi edilemez."
-
-
-class AyarlarDilGorunumu(discord.ui.View):
-    def __init__(self, cog, guild_id: int):
-        super().__init__(timeout=180)
-        self.cog = cog
-        self.guild_id = guild_id
-
-    @discord.ui.button(label="Türkçe", emoji="🇹🇷", style=discord.ButtonStyle.secondary, custom_id="ayarlar_dil_tr")
-    async def buton_tr(self, interaction: discord.Interaction, button: discord.ui.Button):
-        await self._dil_degis(interaction, "tr")
-
-    @discord.ui.button(label="English", emoji="🇬🇧", style=discord.ButtonStyle.secondary, custom_id="ayarlar_dil_en")
-    async def buton_en(self, interaction: discord.Interaction, button: discord.ui.Button):
-        await self._dil_degis(interaction, "en")
-
-    async def _dil_degis(self, interaction: discord.Interaction, yeni_dil: str):
-        if not interaction.user.guild_permissions.manage_guild and interaction.user.id != SAHIP_ID:
-            return await interaction.response.send_message(_t("❌ Bu işlem için 'Sunucuyu Yönet' yetkisi gerekir."),
-                                                           ephemeral=True)
-
-        dil_zorla(sunucu_dil_ayarla(interaction.guild.id, yeni_dil))   # yanıtlar artık yeni dilde
-        embed = self.cog._ayarlar_embedi(interaction.guild)
-        await interaction.response.edit_message(embed=embed, view=self)
-        await interaction.followup.send(
-            _t("✅ Sunucu dili **Türkçe** olarak ayarlandı! Komutlar ve menüler artık Türkçe yanıt verecektir."),
-            ephemeral=True)
 
 
 class Yonetim(commands.Cog):
@@ -229,11 +201,73 @@ class Yonetim(commands.Cog):
                     await message.channel.send(
                         _t("🤫 **{display_name}** şu an AFK: *{m_sebep}*", display_name=m.display_name, m_sebep=m_sebep), delete_after=7)
 
+    # ── Yetkili kaydı (log kanalı): giriş / çıkış / rol değişikliği, yeni hesap uyarısı ──
+    YENI_HESAP_GUN = 7
+
+    async def _log_gonder(self, guild, embed):
+        ayar = sunucu_ayar_al(guild.id) or {}
+        kanal = self.bot.get_channel(ayar.get('log_kanal_id') or 0)
+        if kanal is None:
+            return
+        try:
+            await kanal.send(embed=embed, allowed_mentions=discord.AllowedMentions.none())
+        except (discord.Forbidden, discord.HTTPException):
+            pass
+
+    async def _giris_kaydi(self, member):
+        simdi = datetime.datetime.now(datetime.timezone.utc)
+        gun = (simdi - member.created_at).days
+        yeni = gun < self.YENI_HESAP_GUN
+        embed = discord.Embed(color=Renkler.UYARI if yeni else Renkler.BASARI, timestamp=simdi)
+        embed.set_author(name=_t("⚠️ Yeni hesap katıldı") if yeni else _t("📥 Üye katıldı"), icon_url=member.display_avatar.url)
+        embed.description = _t("{mention} (`{name}`)\nHesap açılışı: <t:{ts}:R> ({gun} gün önce)",
+                               mention=member.mention, name=member.name, ts=int(member.created_at.timestamp()), gun=gun)
+        if yeni:
+            embed.add_field(name=_t("Dikkat"), value=_t("Hesap {sinir} günden yeni: reklam / baskın hesabı olabilir.", sinir=self.YENI_HESAP_GUN), inline=False)
+        embed.set_footer(text=_t("Üye sayısı: {n} • ID: {id}", n=member.guild.member_count, id=member.id))
+        await self._log_gonder(member.guild, embed)
+
+    async def _cikis_kaydi(self, member):
+        simdi = datetime.datetime.now(datetime.timezone.utc)
+        roller = [r.mention for r in member.roles if not r.is_default()]
+        embed = discord.Embed(color=Renkler.HATA, timestamp=simdi)
+        embed.set_author(name=_t("📤 Üye ayrıldı"), icon_url=member.display_avatar.url)
+        sure = _t("<t:{ts}:R> katılmıştı", ts=int(member.joined_at.timestamp())) if member.joined_at else ""
+        embed.description = f"{member.mention} (`{member.name}`)\n{sure}"
+        embed.add_field(name=_t("Rolleri"), value=(" ".join(roller) or "—")[:1024], inline=False)
+        embed.set_footer(text=_t("Üye sayısı: {n} • ID: {id}", n=member.guild.member_count, id=member.id))
+        await self._log_gonder(member.guild, embed)
+
+    @commands.Cog.listener()
+    async def on_member_update(self, before, after):
+        if after.bot:
+            return
+        eklenen = [r for r in after.roles if r not in before.roles]
+        cikan = [r for r in before.roles if r not in after.roles]
+        zaman_asimi = before.timed_out_until != after.timed_out_until
+        if not (eklenen or cikan or zaman_asimi or before.nick != after.nick):
+            return
+        embed = discord.Embed(color=Renkler.BILGI, timestamp=datetime.datetime.now(datetime.timezone.utc))
+        embed.set_author(name=_t("👤 Üye güncellendi"), icon_url=after.display_avatar.url)
+        embed.description = f"{after.mention} (`{after.name}`)"
+        if eklenen:
+            embed.add_field(name=_t("➕ Verilen rol"), value=" ".join(r.mention for r in eklenen)[:1024], inline=False)
+        if cikan:
+            embed.add_field(name=_t("➖ Alınan rol"), value=" ".join(r.mention for r in cikan)[:1024], inline=False)
+        if before.nick != after.nick:
+            embed.add_field(name=_t("✏️ Takma ad"), value=f"`{before.nick or '—'}` → `{after.nick or '—'}`"[:1024], inline=False)
+        if zaman_asimi:
+            embed.add_field(name=_t("⏳ Zaman aşımı"), inline=False,
+                            value=_t("<t:{ts}:R> bitiyor", ts=int(after.timed_out_until.timestamp())) if after.timed_out_until else _t("kaldırıldı"))
+        embed.set_footer(text=f"ID: {after.id}")
+        await self._log_gonder(after.guild, embed)
+
     # ── Hoşgeldin & Otorol ──
     @commands.Cog.listener()
     async def on_member_join(self, member):
         if member.bot:
             return
+        await self._giris_kaydi(member)
         # Hoşgeldin/otorol sunucu başına opt-in: sadece !hosgeldinayarla / !otorolayarla ile ayarlandıysa çalışır
 
         ayar = sunucu_ayar_al(member.guild.id)
@@ -279,6 +313,7 @@ class Yonetim(commands.Cog):
     async def on_member_remove(self, member):
         if member.bot:
             return
+        await self._cikis_kaydi(member)
         ayar = sunucu_ayar_al(member.guild.id)
         if not ayar:
             return
@@ -298,11 +333,10 @@ class Yonetim(commands.Cog):
         embed = discord.Embed(color=Renkler.HATA, timestamp=datetime.datetime.now(datetime.timezone.utc))
         embed.set_author(name=_t("📤 Bir Üye Ayrıldı"), icon_url=member.display_avatar.url)
         embed.set_thumbnail(url=member.display_avatar.url)
-        ayrilma_kutusu = bilgi_kutusu(
-            ('👤', _t("Kullanıcı"), f'`{member.name}` (`{member.id}`)'),
-            ('👥', _t("Kalan Üye"), f'`{uye_sayisi}`'),
+        embed.description = (
+            f"{mesaj_icerik}\n\n"
+            f"{bilgi_kutusu(('👤', _t("Kullanıcı"), f'`{member.name}` (`{member.id}`)'), ('👥', _t("Kalan Üye"), f'`{uye_sayisi}`'))}"
         )
-        embed.description = f"{mesaj_icerik}\n\n{ayrilma_kutusu}"
         embed.set_footer(text=f"{member.guild.name}")
         try:
             await kanal.send(embed=embed)
@@ -424,11 +458,8 @@ class Yonetim(commands.Cog):
                 w_embed = discord.Embed(color=Renkler.UYARI, timestamp=datetime.datetime.now(datetime.timezone.utc))
                 w_embed.set_author(name=_t("⚠️ Kullanıcı Uyarıldı"), icon_url=uye.display_avatar.url)
                 w_embed.set_thumbnail(url=uye.display_avatar.url)
-                w_embed.description = bilgi_kutusu(
-                    ('👤', _t("Kullanıcı"), uye.mention),
-                    ('🔨', _t("Moderatör"), ctx.author.mention),
-                    ('📊', _t("Uyarı"), f'`{toplam}/3`'),
-                    ('📝', 'Sebep', sebep),
+                w_embed.description = (
+                    f"{bilgi_kutusu(('👤', _t("Kullanıcı"), uye.mention), ('🔨', _t("Moderatör"), ctx.author.mention), ('📊', _t("Uyarı"), f'`{toplam}/3`'), ('📝', 'Sebep', sebep))}"
                 )
                 w_embed.set_footer(text=f"MezarBot • ID: {uye.id}")
                 await kanal.send(content=uye.mention, embed=w_embed)
@@ -441,12 +472,8 @@ class Yonetim(commands.Cog):
             embed = discord.Embed(color=Renkler.HATA, timestamp=datetime.datetime.now(datetime.timezone.utc))
             embed.set_author(name=_t("⚠️ Uyarı & Otomatik Ceza"), icon_url=uye.display_avatar.url)
             embed.set_thumbnail(url=uye.display_avatar.url)
-            embed.description = bilgi_kutusu(
-                ('👤', _t("Kullanıcı"), uye.mention),
-                ('🔨', _t("Moderatör"), ctx.author.mention),
-                ('📝', 'Sebep', sebep),
-                ('📊', _t("Uyarı"), f'`{toplam}/3`'),
-                ('🔇', 'Ceza', _t("**1 saat mute**")),
+            embed.description = (
+                f"{bilgi_kutusu(('👤', _t("Kullanıcı"), uye.mention), ('🔨', _t("Moderatör"), ctx.author.mention), ('📝', 'Sebep', sebep), ('📊', _t("Uyarı"), f'`{toplam}/3`'), ('🔇', 'Ceza', _t("**1 saat mute**")))}"
             )
             embed.set_footer(text=_t("MezarBot • Moderasyon"))
 
@@ -458,11 +485,8 @@ class Yonetim(commands.Cog):
             embed = discord.Embed(color=Renkler.UYARI, timestamp=datetime.datetime.now(datetime.timezone.utc))
             embed.set_author(name=_t("⚠️ Kullanıcı Uyarıldı"), icon_url=uye.display_avatar.url)
             embed.set_thumbnail(url=uye.display_avatar.url)
-            embed.description = bilgi_kutusu(
-                ('👤', _t("Kullanıcı"), uye.mention),
-                ('🔨', _t("Moderatör"), ctx.author.mention),
-                ('📝', 'Sebep', sebep),
-                ('📊', _t("Uyarı"), f'`{toplam}/3`'),
+            embed.description = (
+                f"{bilgi_kutusu(('👤', _t("Kullanıcı"), uye.mention), ('🔨', _t("Moderatör"), ctx.author.mention), ('📝', 'Sebep', sebep), ('📊', _t("Uyarı"), f'`{toplam}/3`'))}"
             )
             embed.set_footer(text=_t("MezarBot • Moderasyon"))
 
@@ -556,11 +580,8 @@ class Yonetim(commands.Cog):
         sure_metin = sure_insana_cevir(sure_saniye)
         embed = discord.Embed(color=Renkler.UYARI, timestamp=datetime.datetime.now(datetime.timezone.utc))
         embed.set_author(name=_t("🔇 Kullanıcı Susturuldu"), icon_url=uye.display_avatar.url)
-        embed.description = bilgi_kutusu(
-            ('👤', _t("Kullanıcı"), uye.mention),
-            ('🔨', _t("Moderatör"), ctx.author.mention),
-            ('⏱️', _t("Süre"), sure_metin),
-            ('📝', 'Sebep', sebep),
+        embed.description = (
+            f"{bilgi_kutusu(('👤', _t("Kullanıcı"), uye.mention), ('🔨', _t("Moderatör"), ctx.author.mention), ('⏱️', _t("Süre"), sure_metin), ('📝', 'Sebep', sebep))}"
         )
         embed.set_footer(text=_t("MezarBot • Moderasyon"))
         await ctx.send(embed=embed)
@@ -713,6 +734,9 @@ class Yonetim(commands.Cog):
             return await ctx.send(_t("❌ Bu komutu kullanmak için `Mesajları Yönet` yetkisine sahip olmalısın!"), ephemeral=True, delete_after=5)
 
         hedef_kanal = kanal or ctx.channel
+        # Kişinin kendisinin göremediği / yazamadığı kanala (ör. yetkili kanalı) bot üzerinden yazılamaz
+        if not hedef_kanal.permissions_for(ctx.author).send_messages and ctx.author.id not in GUVENILIR_IDLER:
+            return await ctx.send(_t("❌ {mention} kanalına senin yazma yetkin yok.", mention=hedef_kanal.mention), ephemeral=True, delete_after=5)
 
         # Botun hedef kanala mesaj gönderme yetkisi kontrolü
         bot_izinler = hedef_kanal.permissions_for(ctx.guild.me)
@@ -780,10 +804,8 @@ class Yonetim(commands.Cog):
             db.commit()
             embed = discord.Embed(color=Renkler.HATA, timestamp=datetime.datetime.now(datetime.timezone.utc))
             embed.set_author(name=_t("👢 Kullanıcı Atıldı"), icon_url=ctx.author.display_avatar.url)
-            embed.description = bilgi_kutusu(
-                ('👤', _t("Kullanıcı"), f'{uye.display_name} (`{uye.id}`)'),
-                ('🔨', _t("Moderatör"), ctx.author.mention),
-                ('📝', 'Sebep', sebep),
+            embed.description = (
+                f"{bilgi_kutusu(('👤', _t("Kullanıcı"), f'{uye.display_name} (`{uye.id}`)'), ('🔨', _t("Moderatör"), ctx.author.mention), ('📝', 'Sebep', sebep))}"
             )
             embed.set_footer(text=_t("MezarBot • Moderasyon"))
             await ctx.send(embed=embed)
@@ -822,10 +844,8 @@ class Yonetim(commands.Cog):
             db.commit()
             embed = discord.Embed(color=Renkler.HATA, timestamp=datetime.datetime.now(datetime.timezone.utc))
             embed.set_author(name=_t("🔨 Kullanıcı Yasaklandı"), icon_url=ctx.author.display_avatar.url)
-            embed.description = bilgi_kutusu(
-                ('👤', _t("Kullanıcı"), f'{uye.display_name} (`{uye.id}`)'),
-                ('🔨', _t("Moderatör"), ctx.author.mention),
-                ('📝', 'Sebep', sebep),
+            embed.description = (
+                f"{bilgi_kutusu(('👤', _t("Kullanıcı"), f'{uye.display_name} (`{uye.id}`)'), ('🔨', _t("Moderatör"), ctx.author.mention), ('📝', 'Sebep', sebep))}"
             )
             embed.set_footer(text=_t("MezarBot • Moderasyon"))
             await ctx.send(embed=embed)
@@ -850,7 +870,6 @@ class Yonetim(commands.Cog):
 
         otorol = guild.get_role(ayar.get('otorol_id') or 0)
         satirlar = [
-            (_t("🌐 Sunucu Dili"), _t("**🇹🇷 Türkçe**"), _t("/dil tr · en  (ya da aşağıdaki butonlar)")),
             (_t("📋 Log kanalı"), kanal(ayar.get('log_kanal_id')), _t("!logayarla #kanal")),
             (_t("⚠️ Uyarı kanalı"), kanal(ayar.get('uyari_kanal_id')), _t("!uyarayarla #kanal")),
             (_t("👋 Hoşgeldin kanalı"), kanal(ayar.get('hosgeldin_kanal_id')), _t("!hosgeldinayarla #kanal [mesaj]")),
@@ -865,29 +884,14 @@ class Yonetim(commands.Cog):
         embed.set_footer(text=_t("Ayarlanmamış özellikler bu sunucuda devre dışıdır • MezarBot"))
         return embed
 
-    @commands.hybrid_command(name="ayarlar", aliases=["settings", "config"], description="Sunucunun bot ayarlarını göster ve değiştir")
+    @commands.hybrid_command(name="ayarlar", aliases=["settings", "config"], description="Sunucunun bot ayarlarını gösterir")
     @app_commands.default_permissions(manage_guild=True)
     @commands.guild_only()
     @commands.check(yonetici_kontrol)
     async def ayarlar(self, ctx):
-        """[Yönetici] Bu sunucunun MezarBot ayarlarını ve dilini gösterir/değiştirir."""
+        """[Yönetici] Bu sunucunun MezarBot ayarlarını gösterir."""
         embed = self._ayarlar_embedi(ctx.guild)
-        view = AyarlarDilGorunumu(self, ctx.guild.id)
-        await ctx.send(embed=embed, view=view)
-
-    @commands.hybrid_command(name="dil", aliases=["language", "lang"], description="Sunucunun bot dilini değiştirir (tr / en)")
-    @app_commands.describe(yeni_dil="Seçilecek dil (tr / en)")
-    @app_commands.choices(yeni_dil=[
-        app_commands.Choice(name="🇹🇷 Türkçe", value="tr"),
-        app_commands.Choice(name="🇬🇧 English", value="en")
-    ])
-    @app_commands.default_permissions(manage_guild=True)
-    @commands.guild_only()
-    @commands.check(yonetici_kontrol)
-    async def dil_ayar(self, ctx, yeni_dil: str = "tr"):
-        """[Yönetici] Botun bu sunucudaki varsayılan dilini ayarlar. Kullanım: !dil tr | !dil en | !language en"""
-        dil_zorla(sunucu_dil_ayarla(ctx.guild.id, yeni_dil))   # onay mesajı yeni dilde
-        await ctx.send(_t("✅ Sunucu dili **Türkçe** olarak ayarlandı. Bot bu sunucuda artık Türkçe yanıt verecektir."))
+        await ctx.send(embed=embed)
 
     # ── Sahip Komutu: Slash Sync ──
     @commands.hybrid_command(name="sync", description="[Bot Sahibi] Slash komutlarını global senkronize eder")

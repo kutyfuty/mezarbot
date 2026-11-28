@@ -1443,9 +1443,8 @@ class Muzik(commands.Cog):
         embed = discord.Embed(color=MUZIK_RENGI, title=_t("⚙️ Müzik Ayarları"))
         embed.add_field(name=_t("🎚️ DJ rolü"), value=f"<@&{a['dj_rol_id']}>" if a['dj_rol_id'] else _t("Kapalı (herkes kontrol eder)"))
         oylama = bool(a['dj_rol_id'] or a['oylama_aktif'])
-        oylama_durum = _t("Açık") if oylama else _t("Kapalı")
         embed.add_field(name=_t("🗳️ Oylamalı atla"),
-                        value=f"{oylama_durum} · %{int(a['oylama_orani'] * 100)}"
+                        value=f"{_t("Açık") if oylama else _t("Kapalı")} · %{int(a['oylama_orani'] * 100)}"
                               + (_t(" (DJ rolü ayarlı → otomatik)") if a['dj_rol_id'] and not a['oylama_aktif'] else ""))
         embed.add_field(name=_t("🔊 Ses"), value=_t("Varsayılan %{a} · Son %{d3}", a=a['varsayilan_ses'], d3=a['son_ses'] if a['son_ses'] is not None else '—'))
         embed.add_field(name=_t("🌙 7/24 modu"), value=_t("Açık") if a['surekli_mod'] else _t("Kapalı"))

@@ -385,11 +385,11 @@ class Oynatici:
 
         taze = bool(parca.cozulme_zamani and (time.time() - parca.cozulme_zamani) < 60)
         yedek_aktif = getattr(self.cog.cozucu, "_yt_yedek_format_son", 0.0) > time.monotonic()
-        denemeler = [] if (taze or yedek_aktif) else [(None, False)]
+        denemeler = [] if (taze or yedek_aktif) else [(YT_ISTEMCI_YEDEKLERI[0], True)]
+        for cli in YT_ISTEMCI_YEDEKLERI:
+            if (cli, True) not in denemeler:
+                denemeler.append((cli, True))
         denemeler.append((None, True))
-        for istemci in YT_ISTEMCI_YEDEKLERI:
-            denemeler.append((istemci, istemci != YT_ISTEMCI_YEDEKLERI[0]))
-        denemeler.append((YT_ISTEMCI_YEDEKLERI[0], True))
         for istemci, yedek_fmt in denemeler:
             if self.kapandi or not self.bagli_mi():
                 return False
@@ -400,15 +400,26 @@ class Oynatici:
                     await self.cog.cozucu.coz(parca, zorla=True, istemci=istemci)
             except CozmeHatasi as h:
                 if h.kalici:
-                    return False
+                    break
                 continue
             if await self._cal(parca, konum):
                 if yedek_fmt:
                     yedek_gec = getattr(self.cog.cozucu, "yedek_formata_gec", None)
+                    if istemci and hasattr(self.cog.cozucu, "_yt_yedek_istemci"):
+                        self.cog.cozucu._yt_yedek_istemci = istemci
                     if yedek_gec:
                         yedek_gec()
                     logger.info(f"[{self.guild_id}] 403 sonrası yedek format ({istemci or 'varsayılan'}) ile kurtarıldı: {parca.gosterim(50)}")
                 return True
+        sc_fn = getattr(self.cog.cozucu, "_soundcloud_yedek", None)
+        if sc_fn and not self.kapandi and self.bagli_mi():
+            try:
+                sc_parca = await sc_fn(parca)
+                if sc_parca is not None and await self._cal(parca, konum):
+                    logger.info(f"[{self.guild_id}] YouTube 403 sonrası SoundCloud yedeği ile çalındı: {parca.gosterim(50)}")
+                    return True
+            except Exception as sc_h:
+                logger.warning(f"[{self.guild_id}] SoundCloud 403 yedeği başarısız: {sc_h}")
         return False
 
     def _bitti_cb(self, nesil, hata):

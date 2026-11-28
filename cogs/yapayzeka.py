@@ -96,7 +96,7 @@ class YapayZeka(commands.Cog):
 
         return cevap
 
-    @commands.hybrid_command(name="sifirla", aliases=["reset"], description="Yapay zekâ sohbet geçmişini sıfırla / Reset AI chat history")
+    @commands.hybrid_command(name="sifirla", aliases=["reset"], description="Yapay zekâ sohbet geçmişini sıfırlar")
     async def sifirla(self, ctx):
         """AI sohbet geçmişini (bu sunucudaki) sıfırlar."""
         anahtar = (ctx.guild.id if ctx.guild else 0, ctx.author.id)

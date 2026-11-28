@@ -108,8 +108,11 @@ intents.members = True                # [PRIVILEGED] hoşgeldin/otorol, get_memb
 # owner_id: commands.is_owner() ile config.json'daki sahip_id aynı kaynaktan gelsin
 # chunk_guilds_at_startup=False: Başlangıçta tüm üyeleri çekip Gateway'i tıkamaz, ihtiyaç anında önbelleğe alır
 kancalari_kur()   # buton/menü/modal/olaylar sunucunun dilinde çalışsın
+# Varsayılan: @everyone/@here ve rol etiketi asla tetiklenmez (yapay zekâ yanıtı, kullanıcı metni yankısı vb.);
+# bilerek etiketleyen yer (ör. /yaz, yetkisi olana) gönderimde kendi AllowedMentions'ını verir.
 bot = commands.Bot(command_prefix=PREFIX, intents=intents, help_command=None, owner_id=SAHIP_ID,
-                   chunk_guilds_at_startup=False, tree_cls=DilAgaci)
+                   chunk_guilds_at_startup=False, tree_cls=DilAgaci,
+                   allowed_mentions=discord.AllowedMentions(everyone=False, roles=False, users=True, replied_user=True))
 
 # Yüklenecek Vagonlar
 if MUZIK_PROFILI:
@@ -117,13 +120,13 @@ if MUZIK_PROFILI:
     vagonlar = ['cogs.muzik', 'cogs.muzikbaba']
 elif MEMBER_PROFILI:
     # Mezar Cafe Topluluk & Mezarpoly bot hesabı (MezarMember): hesap eşleme, roller, destek/ticket ve İngilizce müzik
-    vagonlar = ['cogs.mezarpoly', 'cogs.destek', 'cogs.yonetim', 'cogs.muzik', 'cogs.durum_rotator']
+    vagonlar = ['cogs.mezarpoly', 'cogs.destek', 'cogs.yonetim', 'cogs.muzik', 'cogs.durum_rotator', 'cogs.ozel_oda']
 else:
     # Klasik MezarBot: genel çok sunuculu müzik, ses odası ve topluluk botu
     vagonlar = [
         'cogs.yonetim', 'cogs.yapayzeka', 'cogs.muzik', 'cogs.yardim',
         'cogs.ses_aktivite', 'cogs.durum_rotator',
-        'cogs.ozel_oda'
+        'cogs.ozel_oda', 'cogs.sunucu_onay'
     ]
     vagonlar += [c for c in EK_COGLAR if c not in vagonlar]   # config.json → ek_coglar (kuruluma özel)
 

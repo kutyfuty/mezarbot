@@ -249,10 +249,7 @@ def saf_mantik():
 
     # DAVE (davey <0.2) uyumluluk koruması
     from cogs.muzik.cog import dave_uyumluluk_sorunu
-    req_yollari = [p for p in ("requirements.txt", os.path.join("deploy", "muzik-bot", "requirements.txt"))
-                   if os.path.isfile(os.path.join(BOT_DIZINI, p))]
-    kontrol(bool(req_yollari), "requirements.txt dosyası bulunamadı")
-    for req_yol in req_yollari:
+    for req_yol in ("requirements.txt", os.path.join("deploy", "muzik-bot", "requirements.txt")):
         with open(os.path.join(BOT_DIZINI, req_yol), encoding="utf-8") as req_f:
             satirlar = [s.strip() for s in req_f if s.strip() and not s.lstrip().startswith("#")]
         davey_satirlari = [s for s in satirlar if s.lower().startswith("davey")]
@@ -850,7 +847,7 @@ async def gercek_akis(cozucu):
     rc, _, err = calistir(args, 5)
     kontrol(rc == 0, "sarma (-ss 95) + copy → çıkış kodu 0")
 
-    # 403 kurtarma: yedek istemcinin (YT_ISTEMCI_YEDEKLERI[0]) URL'si de FFmpeg'le çalınabilmeli
+    # 403 kurtarma: yedek istemcinin (web_embedded) URL'si de FFmpeg'le çalınabilmeli
     from cogs.muzik.kaynaklar import YT_ISTEMCI_YEDEKLERI
     p2 = Parca(sorgu=p.sorgu)
     await cozucu.coz(p2, zorla=True, istemci=YT_ISTEMCI_YEDEKLERI[0])

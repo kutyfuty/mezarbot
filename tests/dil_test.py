@@ -151,8 +151,11 @@ def main():
         t1 = await dil.dilli_gorev(gorev_dili(), 555)
         t2 = await dil.dilli_gorev(gorev_dili(), 556)
         return t1, t2, dil.aktif_dil()
-    kontrol(asyncio.run(dene()) == ("en", "tr", "tr"), "dilli_gorev: görev sunucunun dilinde, çağıranın dili değişmez")
-    kontrol(dil.dil_ayarla(type("I", (), {"guild_id": 555})()) == "en", "dil_ayarla: guild_id taşıyan nesneden sunucu dili")
+    # Dil profile bağlı (2026-11-28): MezarBot hep Türkçe, MezarMember hep İngilizce; sunucu ayarı dili değiştirmez.
+    from yapilandirma import MEMBER_PROFILI
+    beklenen = "en" if MEMBER_PROFILI else "tr"
+    kontrol(asyncio.run(dene())[:2] == (beklenen, beklenen), "dilli_gorev: görev profilin dilinde")
+    kontrol(dil.dil_ayarla(type("I", (), {"guild_id": 555})()) == beklenen, "dil_ayarla: profilin dili")
 
     print("\n[3b] Otomatik dil kancaları (buton / olay / slash)")
     import discord
@@ -182,9 +185,9 @@ def main():
         await dil.DilAgaci(c).interaction_check(types.SimpleNamespace(guild_id=555, guild=None))
         sonuc["slash"] = dil.aktif_dil()
     asyncio.run(kancalar())
-    kontrol(sonuc.get("buton") == "en", "buton tıklaması sunucunun dilinde (View görevi)")
-    kontrol(sonuc.get("olay") == ["en", "tr"], "olay dinleyicileri sunucunun dilinde (EN sunucu → en, TR sunucu → tr)")
-    kontrol(sonuc.get("slash") == "en", "slash komutu sunucunun dilinde (DilAgaci)")
+    kontrol(sonuc.get("buton") == beklenen, "buton tıklaması profilin dilinde (View görevi)")
+    kontrol(sonuc.get("olay") == [beklenen, beklenen], "olay dinleyicileri profilin dilinde")
+    kontrol(sonuc.get("slash") == beklenen, "slash komutu profilin dilinde (DilAgaci)")
     dil.dil_zorla("tr")
 
     print("\n[4] Slash çevirmeni")
@@ -194,8 +197,8 @@ def main():
         return await dil.DilCevirmeni().translate(app_commands.locale_str(m), Locale.american_english,
                                                   app_commands.TranslationContext(yer, None))
     ornek_slash = next(iter(slash))
-    kontrol(asyncio.run(cevir(ornek_slash, app_commands.TranslationContextLocation.command_description)) == EN[ornek_slash],
-            f"açıklama İngilizce istemcide çevrilir: {EN[ornek_slash][:50]!r}")
+    kontrol(asyncio.run(cevir(ornek_slash, app_commands.TranslationContextLocation.command_description)) == (EN[ornek_slash] if MEMBER_PROFILI else None),
+            f"açıklama MezarMember'da İngilizce, MezarBot'ta Türkçe kalır: {EN[ornek_slash][:50]!r}")
     kontrol(asyncio.run(cevir("oynat", app_commands.TranslationContextLocation.command_name)) is None,
             "komut adları çevrilmez")
 

@@ -159,6 +159,6 @@ def kancalari_kur():
                 dil_ayarla(arg)
                 break
         else:
-            _aktif.set("tr")
+            _aktif.set(_sunucu_dili(None))   # sunucusuz olay (on_ready vb.): profilin dili
         return await eski_olay(self, coro, event_name, *args, **kwargs)
     discord.Client._run_event = olay

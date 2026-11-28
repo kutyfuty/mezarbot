@@ -37,3 +37,7 @@ data/tmp/
 *.bak_*
 *.bak-*
 bin/
+
+# YouTube çerezleri (oturum bilgisi)
+data/cookies.txt
+data/mezarpoly_discord.json

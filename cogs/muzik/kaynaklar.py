@@ -29,8 +29,8 @@ ESZAMANLI_CIKARMA = 3
 ISCI_SAYISI = 2
 TEK_ZAMAN_ASIMI = 30       # tek parça tam çıkarma (sn)
 ARAMA_ZAMAN_ASIMI = 20
-# YouTube "bot doğrulaması" / 403 yedek istemcileri (ilki Opus 251 desteklemeli — testlerde copy ile denenir)
-YT_ISTEMCI_YEDEKLERI = ("visionos", "tv_simply", "web_embedded")
+# YouTube "bot doğrulaması" önlemleri: PO token gerektirmeyen yedek istemciler + istek ritmi
+YT_ISTEMCI_YEDEKLERI = ("web_embedded", "tv")
 YT_MIN_ARALIK = 1.5        # ardışık YouTube isteklerinin başlangıcı arası en az (sn)
 BOT_SOGUMA = 20            # tüm istemciler bot doğrulamasına takılırsa YouTube isteklerini bu kadar yavaşlat (sn)
 SC_ADAY_SAYISI = 8         # SoundCloud yedeğinde aranan aday
@@ -85,10 +85,6 @@ def _ydl_secenekler(istemci=None, yedek_format=False):
     secenek = {**ydl_opts, 'format': YT_YEDEK_FORMAT} if yedek_format else dict(ydl_opts)
     if istemci:
         secenek['extractor_args'] = {'youtube': {'player_client': [istemci]}}
-    elif not _COOKIE_YOLU:
-        # Çerezsiz ortamda yt-dlp varsayılanı (tv_samsung) DASH/18 URL'lerinde 403 döndürebilir;
-        # visionos doğrudan Opus 251 (canlıda m3u8), tv_simply yedekte 18/HLS sağlar.
-        secenek['extractor_args'] = {'youtube': {'player_client': ['tv_simply', 'visionos'] if yedek_format else ['visionos', 'tv_simply']}}
     return secenek
 
 # ── URL kalıpları ──
@@ -454,11 +450,14 @@ class Cozucu:
         self._sp_kapali_bitis = 0.0     # Spotify API 403/429 verirse bir süre embed'e geç
         self._oturum = None
         self._yt_sonraki = 0.0          # bir sonraki YouTube isteğinin en erken başlama zamanı (monotonic)
-        self._yt_yedek_format_son = 0.0 # YouTube DASH ses 403 verirse bir süre doğrudan 18/HLS seç (monotonic)
+        self._yt_yedek_format_son = 0.0 # YouTube DASH ses 403 verirse bir süre doğrudan 18/HLS + web_embedded seç (monotonic)
+        self._yt_yedek_istemci = YT_ISTEMCI_YEDEKLERI[0]
 
-    def yedek_formata_gec(self, sure=900):
-        """FFmpeg YouTube DASH ses akışında (251/140) 403 aldığında bir süre 18/HLS formatını seçer."""
+    def yedek_formata_gec(self, sure=900, istemci=None):
+        """FFmpeg YouTube DASH ses akışında (251/140) 403 aldığında bir süre 18/HLS + yedek istemci seçer."""
         self._yt_yedek_format_son = max(self._yt_yedek_format_son, time.monotonic() + sure)
+        if istemci:
+            self._yt_yedek_istemci = istemci
 
     async def kapat(self):
         await self.havuz.kapat()
@@ -522,7 +521,8 @@ class Cozucu:
             if hedef.startswith(('ytsearch', 'scsearch')):
                 hedef = await self._aramadan_hedef(parca, denenen)
             yt_yedek = yedek_fmt and bool(YT_HOST_REGEX.match(hedef))
-            secenek = _ydl_secenekler(istemci, yt_yedek)
+            eff_istemci = istemci or (self._yt_yedek_istemci if yt_yedek else None)
+            secenek = _ydl_secenekler(eff_istemci, yt_yedek)
             bot_denemesi = 0
             for deneme in range(1 + len(YT_ISTEMCI_YEDEKLERI)):
                 try:
@@ -539,7 +539,8 @@ class Cozucu:
                         denenen.add(youtube_video_id(hedef) or hedef)
                         hedef = await self._aramadan_hedef(parca, denenen)
                         yt_yedek = yedek_fmt and bool(YT_HOST_REGEX.match(hedef))
-                        secenek = _ydl_secenekler(istemci, yt_yedek)
+                        eff_istemci = istemci or (self._yt_yedek_istemci if yt_yedek else None)
+                        secenek = _ydl_secenekler(eff_istemci, yt_yedek)
                         continue
                     if _bot_hatasi(son_hata) and bot_denemesi < len(YT_ISTEMCI_YEDEKLERI):
                         istemci = YT_ISTEMCI_YEDEKLERI[bot_denemesi]

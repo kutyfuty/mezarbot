@@ -602,7 +602,7 @@ EN = {
     "başlangıç":
         "startup",
     "👑 Oda sahibi ayrıldı. Odadaki biri **🙋 Sahiplen** butonu ya da `/oda sahiplen` ile odayı devralabilir (sahip geri dönerse sahip olmaya devam eder).":
-        "👑 The room owner left. Anyone in the room can take it over with the **🙋 Claim** button or `/oda sahiplen` (if the owner comes back, they stay the owner).",
+        "👑 The room owner left. Anyone in the room can take it over with the **🙋 Claim** button or `/room claim` (if the owner comes back, they stay the owner).",
     "Özel oda {ayar} sn boş kaldı":
         "Private room was empty for {ayar} s",
     "Bu oda artık yok.":
@@ -614,7 +614,7 @@ EN = {
     "🔊 Özel Ses Odaları":
         "🔊 Private Voice Rooms",
     "Kendine ait bir ses odası aç, istediğin kişileri çağır!\n{AYIRICI}\n**1.** {d3} ses kanalına gir → odan açılır ve oraya taşınırsın.\n**2.** Odanın **sohbet** sekmesindeki panelden kilitle, gizle, limit koy, davet et, at…\n**3.** Herkes çıkınca oda kendiliğinden silinir.\n{AYIRICI}\nAşağıdaki butonlarla da oda açabilir, odanı yönetebilirsin. Komutlar: `/oda` ":
-        "Open a voice room of your own and invite whoever you want!\n{AYIRICI}\n**1.** Join the {d3} voice channel → your room opens and you're moved there.\n**2.** Use the panel in the room's **chat** tab to lock, hide, set a limit, invite, kick…\n**3.** The room deletes itself when everyone leaves.\n{AYIRICI}\nYou can also open and manage your room with the buttons below. Commands: `/oda` ",
+        "Open a voice room of your own and invite whoever you want!\n{AYIRICI}\n**1.** Join the {d3} voice channel → your room opens and you're moved there.\n**2.** Use the panel in the room's **chat** tab to lock, hide, set a limit, invite, kick…\n**3.** The room deletes itself when everyone leaves.\n{AYIRICI}\nYou can also open and manage your room with the buttons below. Commands: `/room` ",
     "👥 Varsayılan limit":
         "👥 Default limit",
     "Sınırsız":
@@ -660,7 +660,7 @@ EN = {
     " Eksik yetkiler: {join}.":
         " Missing permissions: {join}.",
     "Kurulum onarılamadı: {sonuc}{eksik} Düzeltip `/ozelodaaktif` komutunu tekrar çalıştırın.":
-        "Couldn't repair the setup: {sonuc}{eksik} Fix it and run `/ozelodaaktif` again.",
+        "Couldn't repair the setup: {sonuc}{eksik} Fix it and run `/roomsetup` again.",
     "{name} silinemedi ({name__})":
         "Couldn't delete {name} ({name__})",
     "Özel oda sistemi kapatıldı":
@@ -670,9 +670,9 @@ EN = {
     "oda oluştururken kategori yoktu":
         "the category was missing while creating a room",
     "Özel odalar kategorisi yok ve oluşturulamadı. `/ozelodaaktif` ile onarın.":
-        "The private rooms category is missing and couldn't be created. Repair it with `/ozelodaaktif`.",
+        "The private rooms category is missing and couldn't be created. Repair it with `/roomsetup`.",
     "Özel odalar kategorisi bulunamadı; bir yönetici `/ozelodaaktif` ile onarmalı.":
-        "The private rooms category wasn't found; an admin should repair it with `/ozelodaaktif`.",
+        "The private rooms category wasn't found; an admin should repair it with `/roomsetup`.",
     "Oda oluşturulamıyor, botun yetkileri eksik: {join}":
         "Can't create rooms, the bot is missing permissions: {join}",
     "Botun yetkileri eksik ({join}); yöneticilere haber verildi.":
@@ -706,7 +706,7 @@ EN = {
     "ℹ️ Nasıl?":
         "ℹ️ How?",
     "➕ **Davet** — kilitli/gizli odana girebilsin · 🚫 **At** — sesten düşür, tekrar giremesin\n👑 **Devret** — sahipliği ver · 🙋 **Sahiplen** — sahip odada yoksa devral\nKomutlar: `/oda bilgi`, `/oda yasakla`, `/oda yasak-kaldir` …":
-        "➕ **Invite** — let them into your locked/hidden room · 🚫 **Kick** — drop them from voice, they can't rejoin\n👑 **Transfer** — give ownership · 🙋 **Claim** — take over if the owner isn't in the room\nCommands: `/oda bilgi`, `/oda yasakla`, `/oda yasak-kaldir` …",
+        "➕ **Invite** — let them into your locked/hidden room · 🚫 **Kick** — drop them from voice, they can't rejoin\n👑 **Transfer** — give ownership · 🙋 **Claim** — take over if the owner isn't in the room\nCommands: `/room info`, `/room ban`, `/room unban` …",
     "Oda {ayar} sn boş kalınca otomatik silinir • MezarBot":
         "Deleted automatically after {ayar} s empty • MezarBot",
     "Özel oda":
@@ -784,7 +784,7 @@ EN = {
     "⛔ Yasaklandı (odayı göremez, giremez): {join}{ek}":
         "⛔ Banned (can't see or join the room): {join}{ek}",
     "🚫 Atıldı (tekrar giremez; `/oda davet` ile geri alınır): {join}{ek}":
-        "🚫 Kicked (can't rejoin; undo with `/oda davet`): {join}{ek}",
+        "🚫 Kicked (can't rejoin; undo with `/room invite`): {join}{ek}",
     "{mention} bu odada yasaklı / atılmış değil.":
         "{mention} isn't banned / kicked from this room.",
     "Özel oda yasağı kaldırıldı: {id}":
@@ -838,7 +838,7 @@ EN = {
     "❔ Özel Odalar — Yardım":
         "❔ Private Rooms — Help",
     "**Oda açmak:** **{HUB_ADI}** ses kanalına gir ya da **➕ Oda oluştur** butonuna bas.\n**Yönetmek:** odanın ses kanalındaki **sohbet** sekmesinde kontrol paneli var; ya da **🎛️ Odamı yönet** butonu / `/oda` komutları.\n{AYIRICI}\n> `/oda bilgi` · `/oda ad` · `/oda limit`\n> `/oda kilitle` · `/oda ac` · `/oda gizle` · `/oda goster`\n> `/oda davet` · `/oda at` · `/oda yasakla` · `/oda yasak-kaldir`\n> `/oda devret` · `/oda sahiplen` · `/oda panel`\n{AYIRICI}\n• Sahip çıkınca oda korunur; odadaki biri **🙋 Sahiplen** ile devralabilir.\n• Herkes çıkınca oda kısa süre sonra silinir.\n• Oda adı Discord kuralı gereği 10 dakikada en fazla 2 kez değişebilir.":
-        "**Opening a room:** join the **{HUB_ADI}** voice channel or press the **➕ Create room** button.\n**Managing it:** the control panel is in the **chat** tab of your room's voice channel; or use the **🎛️ Manage my room** button / the `/oda` commands.\n{AYIRICI}\n> `/oda bilgi` · `/oda ad` · `/oda limit`\n> `/oda kilitle` · `/oda ac` · `/oda gizle` · `/oda goster`\n> `/oda davet` · `/oda at` · `/oda yasakla` · `/oda yasak-kaldir`\n> `/oda devret` · `/oda sahiplen` · `/oda panel`\n{AYIRICI}\n• The room stays when the owner leaves; anyone in it can take over with **🙋 Claim**.\n• The room is deleted shortly after everyone leaves.\n• Discord only allows a room to be renamed twice every 10 minutes.",
+        "**Opening a room:** join the **{HUB_ADI}** voice channel or press the **➕ Create room** button.\n**Managing it:** the control panel is in the **chat** tab of your room's voice channel; or use the **🎛️ Manage my room** button / the `/room` commands.\n{AYIRICI}\n> `/room info` · `/room name` · `/room limit`\n> `/room lock` · `/room unlock` · `/room hide` · `/room show`\n> `/room invite` · `/room kick` · `/room ban` · `/room unban`\n> `/room transfer` · `/room claim` · `/room panel`\n{AYIRICI}\n• The room stays when the owner leaves; anyone in it can take over with **🙋 Claim**.\n• The room is deleted shortly after everyone leaves.\n• Discord only allows a room to be renamed twice every 10 minutes.",
     "Henüz bir odan yok. **➕ Oda oluştur** butonuna bas ya da **{HUB_ADI}** ses kanalına gir.":
         "You don't have a room yet. Press the **➕ Create room** button or join the **{HUB_ADI}** voice channel.",
     "Zaten bir odan var 👉 {mention}":
@@ -874,7 +874,7 @@ EN = {
     "açıldı":
         "enabled",
     "Üyeler {d1} kanalına girince kendi odaları açılır.\nVarsayılanlar: `/ozeloda ayar` · Kapatmak: `/ozelodakapat`":
-        "Members get their own room when they join {d1}.\nDefaults: `/ozeloda ayar` · Turn off: `/ozelodakapat`",
+        "Members get their own room when they join {d1}.\nDefaults: `/rooms config` · Turn off: `/roomsoff`",
     "Yapılanlar":
         "What was done",
     "Her şey zaten yerindeydi ✅":
@@ -886,7 +886,7 @@ EN = {
     "⚠️ Başka bir özel oda sistemi var gibi görünüyor":
         "⚠️ There seems to be another private room system",
     "\nİki sistem aynı anda kafa karıştırır: birini kapatın (bu bot için `/ozelodakapat`).":
-        "\nTwo systems at once get confusing: turn one off (`/ozelodakapat` for this bot).",
+        "\nTwo systems at once get confusing: turn one off (`/roomsoff` for this bot).",
     " ({len} oda boşalınca silinecek.)":
         " ({len} rooms will be deleted once they empty.)",
     "🔕 Özel oda sistemi bu sunucuda zaten kapalı.{ek}":
@@ -896,7 +896,7 @@ EN = {
     "🔕 Özel odalar kapatılsın mı?":
         "🔕 Turn off private rooms?",
     "• **{HUB_ADI}**, panel kanalı ve (boşalınca) **{KATEGORI_ADI}** kategorisi silinir.\n• Boş odalar hemen silinir ({d5}).\n• İçinde insan olan **{dolu}** oda herkes çıkınca silinir (kimse sesten atılmaz).\n• Ayarlar saklanır; `/ozelodaaktif` ile tekrar açabilirsin.":
-        "• **{HUB_ADI}**, the panel channel and (once empty) the **{KATEGORI_ADI}** category are deleted.\n• Empty rooms are deleted right away ({d5}).\n• The **{dolu}** rooms with people inside are deleted once everyone leaves (nobody gets disconnected).\n• Settings are kept; you can turn it back on with `/ozelodaaktif`.",
+        "• **{HUB_ADI}**, the panel channel and (once empty) the **{KATEGORI_ADI}** category are deleted.\n• Empty rooms are deleted right away ({d5}).\n• The **{dolu}** rooms with people inside are deleted once everyone leaves (nobody gets disconnected).\n• Settings are kept; you can turn it back on with `/roomsetup`.",
     "🔕 Özel oda sistemi kapatıldı. {silinen} boş oda silindi.":
         "🔕 Private room system turned off. Deleted {silinen} empty rooms.",
     "\n⏳ **{bekleyen}** odada hâlâ insan var; boşalınca silinecek, kategori de en son kaldırılacak.":
@@ -906,7 +906,7 @@ EN = {
     "🔊 Özel Odalar — Durum":
         "🔊 Private Rooms — Status",
     "❌ yok (`/ozelodaaktif` onarır)":
-        "❌ missing (`/ozelodaaktif` repairs it)",
+        "❌ missing (`/roomsetup` repairs it)",
     "Kategori: {kanal_metni}\nOda oluştur: {kanal_metni2}\nPanel: {kanal_metni3}":
         "Category: {kanal_metni}\nCreate room: {kanal_metni2}\nPanel: {kanal_metni3}",
     "Açık oda":
@@ -922,11 +922,11 @@ EN = {
     "⚙️ Özel oda ayarları":
         "⚙️ Private room settings",
     "Değiştir: /ozeloda ayar <anahtar> <değer> · şablonda {kullanici} ve {sayi} kullanılabilir":
-        "Change: /ozeloda ayar <key> <value> · the template can use {kullanici} and {sayi}",
+        "Change: /rooms config <key> <value> · the template can use {kullanici} and {sayi}",
     "❌ Bilinmeyen ayar. Geçerli: `limit`, `sablon`, `sure`, `maxoda`, `gizleme`.":
         "❌ Unknown setting. Valid ones: `limit`, `sablon`, `sure`, `maxoda`, `gizleme`.",
     "❌ Yeni değeri de yaz: `{clean_prefix}ozeloda ayar {k} <değer>`":
-        "❌ Type the new value too: `{clean_prefix}ozeloda ayar {k} <value>`",
+        "❌ Type the new value too: `{clean_prefix}rooms config {k} <value>`",
     "✅ **{AYAR_ANAHTARLARI}** güncellendi (yeni odalar için geçerli).\n{ayar_ozeti}":
         "✅ **{AYAR_ANAHTARLARI}** updated (applies to new rooms).\n{ayar_ozeti}",
     "Panel gönderilemedi (botun odanın sohbetine yazma yetkisi var mı?).":
@@ -1056,7 +1056,7 @@ EN = {
     "**➕ Oda Oluştur** kanalına gir → sana ait oda açılır, oraya taşınırsın.\nOda boş kalınca kendiliğinden silinir. *Sunucu başına varsayılan kapalıdır.*\n{AYIRICI}":
         "Join the **➕ Oda Oluştur** (Create Room) channel → your own room opens and you're moved there.\nThe room deletes itself when it's empty. *Off by default on each server.*\n{AYIRICI}",
     "🎛️ Oda Sahibi (`/oda` · `!oda`)":
-        "🎛️ Room Owner (`/oda` · `!oda`)",
+        "🎛️ Room Owner (`/room` · `!oda`)",
     "> `bilgi` ── Oda durumu, davetliler, yasaklılar\n> `ad` <yeni ad> · `limit` <0-99>\n> `kilitle` · `ac` ── Sadece davetliler / herkes girer\n> `gizle` · `goster` ── Odayı gizle / göster\n> `davet` @üye · `at` @üye · `yasakla` @üye · `yasak-kaldir` @üye\n> `devret` @üye · `sahiplen` ── Sahip odada yoksa devral\n> `panel` ── Kontrol panelini odanın sohbetine yeniden gönder":
         "> `bilgi` ── Room status, invited and banned members\n> `ad` <new name> · `limit` <0-99> ── Rename / set the limit\n> `kilitle` · `ac` ── Invited only / everyone can join\n> `gizle` · `goster` ── Hide / show the room\n> `davet` @user · `at` @user · `yasakla` @user · `yasak-kaldir` @user ── Invite / kick / ban / unban\n> `devret` @user · `sahiplen` ── Transfer / claim if the owner isn't in the room\n> `panel` ── Re-send the control panel to the room's chat",
     "📊 Ses Aktivite & İstatistik Komutları (/sesstat)":
@@ -1416,7 +1416,7 @@ EN = {
     "Ses dengeleme":
         "Volume normalization",
     "🔕 Özel oda sistemi bu sunucuda **kapalı**. Bir yönetici (*Sunucuyu Yönet*) `/ozelodaaktif` ile açabilir.":
-        "🔕 The private room system is **off** on this server. An admin (*Manage Server*) can turn it on with `/ozelodaaktif`.",
+        "🔕 The private room system is **off** on this server. An admin (*Manage Server*) can turn it on with `/roomsetup`.",
     "video kullanılamıyor / kaldırılmış":
         "video unavailable / removed",
     "Mesaj Gönder":
@@ -1821,4 +1821,34 @@ EN = {
         "▶️ **Now playing** — instead of the autoplay pick",
     "📻 Otomatik öneri yerine hemen senin listen başlıyor.":
         "📻 Your songs start right away instead of the autoplay pick.",
+    # ── 2026-11-28: oda paneli tek dilli, açıklamalar sadeleşti ──
+    "Sunucunun bot ayarlarını gösterir": "Shows the server's bot settings",
+    "Yapay zekâ sohbet geçmişini sıfırlar": "Resets the AI chat history",
+    "Komut rehberini gösterir": "Shows the command guide",
+    "Kendine ait bir ses odası aç, istediğin kişileri çağır!": "Open your own voice room and invite whoever you like!",
+    "**1.** {hub} kanalına gir ya da aşağıdaki butona bas → odan anında açılır.\n**2.** Odanın **sohbet** sekmesindeki panelden kilitle, gizle, limit koy, davet et…\n**3.** Herkes çıkınca oda kendiliğinden silinir. Komutlar: `/oda`":
+        "**1.** Join {hub} or press the button below → your room opens instantly.\n**2.** Use the panel in your room's **chat** tab to lock, hide, set a limit, invite…\n**3.** The room deletes itself when everyone leaves. Commands: `/room`",
+    "⏱️ Otomatik silinme": "⏱️ Auto-delete",
+    "{d1} sn": "{d1}s",
+    "{d1} oda": "{d1} room(s)",
+    "{bot} • Özel Ses Odaları": "{bot} • Private Voice Rooms",
+    "Özel ses odası paneli — {HUB_ADI} kanalına gir ya da aşağıdaki butonları kullan.": "Private voice room panel — join {HUB_ADI} or use the buttons below.",
+    "❌ {mention} kanalına senin yazma yetkin yok.": "❌ You don't have permission to post in {mention}.",
+    # ── 2026-11-28: yetkili kaydı (giriş/çıkış/rol) ──
+    "{mention} (`{name}`)\nHesap açılışı: <t:{ts}:R> ({gun} gün önce)": "{mention} (`{name}`)\nAccount created: <t:{ts}:R> ({gun} days ago)",
+    "<t:{ts}:R> katılmıştı": "joined <t:{ts}:R>",
+    "Üye sayısı: {n} • ID: {id}": "Members: {n} • ID: {id}",
+    "📤 Üye ayrıldı": "📤 Member left",
+    "Rolleri": "Roles",
+    "👤 Üye güncellendi": "👤 Member updated",
+    "⚠️ Yeni hesap katıldı": "⚠️ New account joined",
+    "📥 Üye katıldı": "📥 Member joined",
+    "Dikkat": "Heads up",
+    "Hesap {sinir} günden yeni: reklam / baskın hesabı olabilir.": "Account is less than {sinir} days old: could be a spam / raid account.",
+    "➕ Verilen rol": "➕ Role added",
+    "➖ Alınan rol": "➖ Role removed",
+    "✏️ Takma ad": "✏️ Nickname",
+    "⏳ Zaman aşımı": "⏳ Timeout",
+    "<t:{ts}:R> bitiyor": "ends <t:{ts}:R>",
+    "kaldırıldı": "removed",
 }

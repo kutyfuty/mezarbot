@@ -79,7 +79,7 @@ def saf_mantik(oo):
 
     kontrol(oo.sablon_uygula("🔊 {kullanici} odası", "Ali") == "🔊 Ali odası", "şablon: {kullanici}")
     kontrol(oo.sablon_uygula("Oda #{sayi}", "Ali", 3) == "Oda #3", "şablon: {sayi}")
-    kontrol(oo.sablon_uygula("🔊 {kullanici} odası", "@everyone https://x.y") == "🔊 Üye odası",
+    kontrol(oo.sablon_uygula("🔊 {kullanici} odası", "@everyone https://x.y") == "🔊 " + oo._t("Üye") + " odası",
             "şablon: kullanıcı adındaki etiket/link temizlenir, boşsa 'Üye'")
     kontrol(oo.sablon_uygula("{kullanici.__class__} {0}", "Ali") == "{kullanici.__class__} {0}",
             "şablon: str.format kullanılmaz (alan erişimi enjeksiyonu yok)")
@@ -112,7 +112,7 @@ def saf_mantik(oo):
     kontrol(oo.eksik_izinler(tam) == ([], []), "bot izinleri: tam yetki → eksik yok")
     kontrol(oo.eksik_izinler(P(administrator=True)) == ([], []), "bot izinleri: Yönetici her şeyi karşılar")
     zorunlu, onerilen = oo.eksik_izinler(P(view_channel=True, connect=True, send_messages=True, embed_links=True))
-    kontrol(zorunlu == ["Kanalları Yönet", "Rolleri Yönet (izin geçersiz kılmaları için)", "Üyeleri Taşı"]
+    kontrol(zorunlu == [oo._t(x) for x in ("Kanalları Yönet", "Rolleri Yönet (izin geçersiz kılmaları için)", "Üyeleri Taşı")]
             and len(onerilen) == 3, f"bot izinleri: eksikler tek tek Türkçe listelenir ({len(zorunlu)} zorunlu)")
     sahip = oo.sahip_izni(P(manage_channels=True))
     kontrol(sahip.manage_channels and sahip.move_members and sahip.mute_members is None and sahip.deafen_members is None
@@ -177,7 +177,7 @@ def kalici_butonlar(oo):
     kontrol(all(oo.OdaButonu.__discord_ui_compiled_template__.fullmatch(k) for k in kimlikler),
             "tüm panel custom_id'leri DynamicItem şablonuna uyar (yeniden başlatma sonrası çözülür)")
     etiketler = {c.custom_id.split(":")[1]: c.item.label for c in v.children}   # DynamicItem → sarılı Button
-    kontrol(etiketler["kilit"] == "Aç" and etiketler["gizlilik"] == "Gizle", "buton etiketleri odanın durumunu yansıtır")
+    kontrol(etiketler["kilit"] == oo._t("Aç") and etiketler["gizlilik"] == oo._t("Gizle"), "buton etiketleri odanın durumunu yansıtır")
     eslesme = oo.OdaButonu.__discord_ui_compiled_template__.fullmatch(f"ozeloda:devret:{kid}")
     oge = asyncio.run(oo.OdaButonu.from_custom_id(None, None, eslesme))
     kontrol(oge.eylem == "devret" and oge.kanal_id == kid, "from_custom_id: eylem + kanal ID çözülür")
@@ -205,17 +205,22 @@ def cog_testleri(oo, odb):
         cog = bot.get_cog("OzelOda")
         kontrol(cog is not None, "cogs.ozel_oda yüklendi")
         agac = {c.name: c for c in bot.tree.get_commands()}
-        kontrol({"ozelodaaktif", "ozelodakapat", "ozeloda", "oda"} <= set(agac), "slash komutları kayıtlı")
-        for ad in ("ozelodaaktif", "ozelodakapat", "ozeloda"):
+        kontrol(({"roomsetup", "roomsoff", "rooms", "room"} if oo.EN else {"ozelodaaktif", "ozelodakapat", "ozeloda", "oda"}) <= set(agac), "slash komutları kayıtlı (profilin dilinde)")
+        Y = {"aktif": "roomsetup", "kapat": "roomsoff", "yonetim": "rooms", "oda": "room"} if oo.EN else \
+            {"aktif": "ozelodaaktif", "kapat": "ozelodakapat", "yonetim": "ozeloda", "oda": "oda"}
+        for ad in (Y["aktif"], Y["kapat"], Y["yonetim"]):
             kontrol(agac[ad].default_permissions is not None and agac[ad].default_permissions.manage_guild,
                     f"/{ad}: varsayılan olarak sadece Sunucuyu Yönet")
-        kontrol(agac["oda"].default_permissions is None, "/oda herkese açık (yetki komut içinde: sahip / yönetici)")
-        alt = sorted(c.name for c in agac["oda"].commands)
-        kontrol(alt == sorted(["bilgi", "ad", "limit", "kilitle", "ac", "gizle", "goster", "davet", "at", "yasakla",
-                               "yasak-kaldir", "devret", "sahiplen", "panel"]), f"/oda alt komutları: {', '.join(alt)}")
-        kontrol(sorted(c.name for c in agac["ozeloda"].commands) == ["ayar", "durum"], "/ozeloda durum + ayar")
-        kontrol(bot.get_command("oda davet") is not None and bot.get_command("ozeloda ayar") is not None,
-                "prefix (!) komutları da kayıtlı")
+        kontrol(agac[Y["oda"]].default_permissions is None, "/oda herkese açık (yetki komut içinde: sahip / yönetici)")
+        alt = sorted(c.name for c in agac[Y["oda"]].commands)
+        beklenen = (["info", "name", "limit", "lock", "unlock", "hide", "show", "invite", "kick", "ban", "unban", "transfer", "claim", "panel"]
+                    if oo.EN else ["bilgi", "ad", "limit", "kilitle", "ac", "gizle", "goster", "davet", "at", "yasakla",
+                                   "yasak-kaldir", "devret", "sahiplen", "panel"])
+        kontrol(alt == sorted(beklenen), f"/oda alt komutları: {', '.join(alt)}")
+        kontrol(sorted(c.name for c in agac[Y["yonetim"]].commands) == (["config", "status"] if oo.EN else ["ayar", "durum"]), "/ozeloda durum + ayar")
+        kontrol(bot.get_command(f'{Y["oda"]} {"invite" if oo.EN else "davet"}') is not None
+                and bot.get_command(f'{Y["yonetim"]} {"config" if oo.EN else "ayar"}') is not None
+                and bot.get_command("oda davet") is not None, "prefix (!) komutları da kayıtlı (öteki dildeki ad takma ad)")
 
         # Kapalı sunucu: ses olayı hiçbir şey başlatmaz (hub ID'si eşleşse bile)
         A = 700000000000000003

@@ -152,9 +152,9 @@ class Yardim(commands.Cog):
         embed.set_footer(text=_t("MezarBot • Tüm komutlar / ve ! ile çalışır • Kategori seç 👇"))
         return embed
 
-    @commands.hybrid_command(name="yardim", aliases=["help", "komutlar", "commands"], description="MezarBot komut rehberini gösterir / View command guide")
+    @commands.hybrid_command(name="yardim", aliases=["help", "komutlar", "commands"], description="Komut rehberini gösterir")
     async def yardim(self, ctx):
-        """Tüm komutların listesini gösterir / Show list of all commands."""
+        """Tüm komutların listesini gösterir."""
         lang = sunucu_dil_al(ctx.guild.id if ctx.guild else 0)
         embed = self._yardim_embedi(ctx.guild)
         await ctx.send(embed=embed, view=YardimView(dil=lang))

@@ -93,8 +93,9 @@ KELIME_OYUNU_KOLONLARI = frozenset({'kanal_id', 'son_kelime', 'son_kullanici_id'
 
 def sunucu_dil_al(sunucu_id):
     """Cache'den sunucunun dilini döner ('tr' veya 'en')."""
-    ayar = sunucu_ayar_al(sunucu_id) or {}
-    return ayar.get('dil') or 'tr'
+    # Dil profile bağlı (dil._sunucu_dili ile aynı): MezarBot hep Türkçe, MezarMember hep İngilizce.
+    from yapilandirma import MEMBER_PROFILI
+    return 'en' if MEMBER_PROFILI else 'tr'
 
 
 def sunucu_dil_ayarla(sunucu_id, dil):
