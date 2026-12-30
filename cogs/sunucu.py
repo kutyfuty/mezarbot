@@ -29,6 +29,7 @@ from discord.ext import commands, tasks
 from database import db
 from dil import aciklama, komut_adi, metin, secenek_adi
 from utils.errors import hata_gonder
+from utils.guvenlik import rol_atanabilir_mi, tehlikeli_rol_izni_var_mi
 from utils.timeparse import sure_bicimle, sure_coz
 from utils.ui_kit import (
     RENK_ANA,
@@ -97,8 +98,16 @@ class RolButonItem(
 
     async def callback(self, interaction: discord.Interaction) -> None:
         await guvenli_ertele(interaction, gizli=True)
-        if not interaction.guild or not isinstance(interaction.user, discord.Member):
+        if not interaction.guild or not isinstance(interaction.user, discord.Member) or not interaction.message:
             await hata_gonder(interaction, "sunucu_gerekli")
+            return
+        panel = await db.rol_paneli_getir(interaction.message.id)
+        if not panel:
+            await hata_gonder(interaction, "bulunamadi")
+            return
+        panel_rol_idleri = {int(r["id"]) for r in panel.get("roller") or []}
+        if self.rol_id not in panel_rol_idleri:
+            await hata_gonder(interaction, "bulunamadi")
             return
         rol = interaction.guild.get_role(self.rol_id)
         if rol is None:
@@ -109,13 +118,14 @@ class RolButonItem(
                 await interaction.user.remove_roles(rol, reason="MezarBot rol paneli")
                 mesaj = metin("{rol} rolü kaldırıldı.", "Removed role {rol}.", rol=rol.mention)
             else:
-                if not self.coklu and interaction.message:
-                    panel = await db.rol_paneli_getir(interaction.message.id)
-                    if panel:
-                        diger_idler = {int(r["id"]) for r in panel.get("roller") or [] if int(r["id"]) != rol.id}
-                        kaldirilacak = [r for r in interaction.user.roles if r.id in diger_idler]
-                        if kaldirilacak:
-                            await interaction.user.remove_roles(*kaldirilacak, reason="MezarBot tekli rol seçimi")
+                if not rol_atanabilir_mi(interaction.guild, None, rol):
+                    await hata_gonder(interaction, "dokunulmaz")
+                    return
+                if not self.coklu:
+                    diger_idler = {rid for rid in panel_rol_idleri if rid != rol.id}
+                    kaldirilacak = [r for r in interaction.user.roles if r.id in diger_idler]
+                    if kaldirilacak:
+                        await interaction.user.remove_roles(*kaldirilacak, reason="MezarBot tekli rol seçimi")
                 await interaction.user.add_roles(rol, reason="MezarBot rol paneli")
                 mesaj = metin("{rol} rolü verildi.", "Assigned role {rol}.", rol=rol.mention)
         except discord.Forbidden:
@@ -176,7 +186,11 @@ class RolSeciciItem(
         kaldirilacak = [
             r for r in interaction.user.roles if r.id in panel_rol_idleri and r.id not in secilen_idler
         ]
-        eklenecek_temiz = [r for r in eklenecek if r is not None]
+        eklenecek_temiz = [
+            r
+            for r in eklenecek
+            if r is not None and rol_atanabilir_mi(interaction.guild, None, r)
+        ]
 
         try:
             if eklenecek_temiz:
@@ -579,7 +593,15 @@ class OtorolPaneli(discord.ui.LayoutView):
 
         async def _rol_cb(interaction: discord.Interaction) -> None:
             await guvenli_ertele(interaction, dusunuyor=False)
-            rid = rol_sec.values[0].id if rol_sec.values else None
+            if rol_sec.values:
+                if interaction.guild is None or not rol_atanabilir_mi(
+                    interaction.guild, interaction.user, rol_sec.values[0]
+                ):
+                    await hata_gonder(interaction, "dokunulmaz")
+                    return
+                rid = rol_sec.values[0].id
+            else:
+                rid = None
             self.ayar = await db.karsilama_ayar_guncelle(self.guild_id, otorol_id=rid)
             self._kur()
             await self._yenile(interaction)
@@ -699,9 +721,15 @@ class RolPanelKurucu(discord.ui.LayoutView):
 
         async def _rol_cb(interaction: discord.Interaction) -> None:
             await guvenli_ertele(interaction, dusunuyor=False)
-            self.roller = [
-                r for r in rol_sec.values if not r.is_default() and not r.managed
+            secilenler = [
+                r
+                for r in rol_sec.values
+                if rol_atanabilir_mi(self.guild, interaction.user, r)
             ]
+            if not secilenler:
+                await hata_gonder(interaction, "dokunulmaz")
+                return
+            self.roller = secilenler
             self._kur()
             await self._yenile(interaction)
 
@@ -929,9 +957,7 @@ class Sunucu(commands.Cog):
                     r
                     for rid in kayitli_idler
                     if (r := member.guild.get_role(rid)) is not None
-                    and not r.is_default()
-                    and not r.managed
-                    and (member.guild.me is None or r < member.guild.me.top_role)
+                    and rol_atanabilir_mi(member.guild, None, r)
                 ]
                 if verilecek:
                     try:
@@ -943,7 +969,7 @@ class Sunucu(commands.Cog):
         oto_id = ayar.get("otorol_id")
         if oto_id:
             rol = member.guild.get_role(int(oto_id))
-            if rol and rol not in member.roles:
+            if rol and rol not in member.roles and rol_atanabilir_mi(member.guild, None, rol):
                 try:
                     await member.add_roles(rol, reason="MezarBot otorol")
                 except discord.HTTPException:
@@ -979,7 +1005,9 @@ class Sunucu(commands.Cog):
 
         if ayar.get("kalici_roller_aktif"):
             roller = [
-                r.id for r in member.roles if not r.is_default() and not r.managed
+                r.id
+                for r in member.roles
+                if not r.is_default() and not r.managed and not tehlikeli_rol_izni_var_mi(r)
             ]
             if roller:
                 await db.kalici_roller_kaydet(member.guild.id, member.id, roller)
@@ -1161,6 +1189,7 @@ class Sunucu(commands.Cog):
         ),
     )
     @app_commands.default_permissions(manage_guild=True)
+    @app_commands.checks.has_permissions(manage_guild=True)
     @app_commands.guild_only()
     async def karsilama(self, interaction: discord.Interaction) -> None:
         await guvenli_ertele(interaction, gizli=True)
@@ -1180,6 +1209,7 @@ class Sunucu(commands.Cog):
         ),
     )
     @app_commands.default_permissions(manage_roles=True)
+    @app_commands.checks.has_permissions(manage_roles=True)
     @app_commands.guild_only()
     async def otorol(self, interaction: discord.Interaction) -> None:
         await guvenli_ertele(interaction, gizli=True)
@@ -1199,6 +1229,7 @@ class Sunucu(commands.Cog):
         ),
     )
     @app_commands.default_permissions(manage_roles=True)
+    @app_commands.checks.has_permissions(manage_roles=True)
     @app_commands.guild_only()
     async def rol_panel(self, interaction: discord.Interaction) -> None:
         await guvenli_ertele(interaction, gizli=True)
@@ -1225,6 +1256,7 @@ class Sunucu(commands.Cog):
         name=komut_adi("kur", "set"),
         description=aciklama("Bu kanalda yapışkan mesaj kartı etkinleştirir", "Set a sticky notice card in this channel"),
     )
+    @app_commands.checks.has_permissions(manage_messages=True)
     @app_commands.rename(baslik=secenek_adi("baslik", "title"), icerik=secenek_adi("icerik", "content"))
     @app_commands.describe(
         baslik=aciklama("Kart başlığı", "Card title"),
@@ -1278,6 +1310,7 @@ class Sunucu(commands.Cog):
         name=komut_adi("kaldir", "remove"),
         description=aciklama("Bu kanaldaki yapışkan mesajı kaldırır", "Remove the sticky message from this channel"),
     )
+    @app_commands.checks.has_permissions(manage_messages=True)
     async def sabitle_kaldir(self, interaction: discord.Interaction) -> None:
         await guvenli_ertele(interaction, gizli=True)
         if not interaction.channel:
@@ -1314,6 +1347,7 @@ class Sunucu(commands.Cog):
         name=komut_adi("baslat", "start"),
         description=aciklama("Yeni çekiliş başlatır (ör. 30dk, 2sa, 3g)", "Start a new giveaway (e.g. 30m, 2h, 3d)"),
     )
+    @app_commands.checks.has_permissions(manage_guild=True)
     @app_commands.rename(
         sure=secenek_adi("sure", "duration"),
         odul=secenek_adi("odul", "prize"),
@@ -1385,6 +1419,7 @@ class Sunucu(commands.Cog):
         name=komut_adi("yeniden-cek", "reroll"),
         description=aciklama("Bitmiş bir çekiliş için yeni kazanan seçer", "Reroll winners for a finished giveaway"),
     )
+    @app_commands.checks.has_permissions(manage_guild=True)
     @app_commands.rename(cekilis_id=secenek_adi("cekilis-id", "giveaway-id"))
     @app_commands.describe(cekilis_id=aciklama("Çekiliş ID numarası", "Giveaway ID number"))
     async def cekilis_yeniden(self, interaction: discord.Interaction, cekilis_id: int) -> None:

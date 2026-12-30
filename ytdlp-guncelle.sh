@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+umask 077
 
 DIR="/home/kutay/mezarbot-v2"
 LOGDIR="$DIR/logs"

@@ -8,6 +8,7 @@ MezarBot v2 — Çerezsiz ve API Anahtarsız Şarkı Sözleri Çözümleyici (LR
 """
 from __future__ import annotations
 
+import json
 import logging
 import re
 from collections import OrderedDict
@@ -22,6 +23,7 @@ LRCLIB_API = "https://lrclib.net/api/search"
 SOZ_ZAMAN_ASIMI_SN = 4.5
 SOZ_AZAMI_KARAKTER = 3400
 SOZ_ONBELLEK_BOYUT = 64
+SOZ_MAKS_YANIT_BAYT = 1_048_576
 
 _ZAMAN_ETIKETI_RE = re.compile(r"\[\d{1,2}:\d{2}(?:[.:]\d{1,3})?\]\s*")
 _BILINMEYEN_SANATCILAR = frozenset(
@@ -176,7 +178,10 @@ async def sozleri_getir(
                     async with session.get(LRCLIB_API, params=params) as resp:
                         if resp.status != 200:
                             continue
-                        veri = await resp.json()
+                        ham = await resp.content.read(SOZ_MAKS_YANIT_BAYT + 1)
+                        if len(ham) > SOZ_MAKS_YANIT_BAYT:
+                            continue
+                        veri = json.loads(ham.decode("utf-8", "replace"))
                 except (aiohttp.ClientError, TimeoutError, ValueError, OSError):
                     continue
                 secilen = _en_iyi_kayit_sec(veri, temiz_baslik, temiz_sanatci, sure_ms)

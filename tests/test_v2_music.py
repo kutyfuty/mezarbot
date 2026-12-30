@@ -1436,6 +1436,8 @@ class TestUniversalLinksAndSSRF(unittest.IsolatedAsyncioTestCase):
             "http://0.0.0.0/audio.mp3",
             "http://[::1]/audio.mp3",
             "http://[::ffff:127.0.0.1]/audio.mp3",
+            "http://[64:ff9b::127.0.0.1]/audio.mp3",
+            "http://[2002:7f00:0001::1]/audio.mp3",
             "http://metadata.google.internal/computeMetadata/v1/",
             "https://example.com/bad url",
         )
@@ -1459,6 +1461,52 @@ class TestUniversalLinksAndSSRF(unittest.IsolatedAsyncioTestCase):
         # DNS failure fails closed
         with patch("cogs.muzik.yt_akisi.socket.getaddrinfo", side_effect=socket.gaierror("nxdomain")):
             self.assertFalse(guvenli_genel_url_mi("https://nonexistent.invalid/audio.mp3"))
+
+    async def test_redirect_ssrf_blocked_before_connecting_internal(self) -> None:
+        ic_isabet = 0
+
+        async def _ic_hedef(_req: web.Request) -> web.Response:
+            nonlocal ic_isabet
+            ic_isabet += 1
+            return web.Response(status=200, text="SECRET")
+
+        ic_app = web.Application()
+        ic_app.router.add_get("/secret", _ic_hedef)
+        ic_runner = web.AppRunner(ic_app)
+        await ic_runner.setup()
+        ic_port = _bos_port_bul()
+        await web.TCPSite(ic_runner, "127.0.0.1", ic_port).start()
+
+        async def _yonlendiren(_req: web.Request) -> web.Response:
+            raise web.HTTPFound(location=f"http://127.0.0.1:{ic_port}/secret")
+
+        dis_app = web.Application()
+        dis_app.router.add_get("/redir.mp3", _yonlendiren)
+        dis_runner = web.AppRunner(dis_app)
+        await dis_runner.setup()
+        dis_port = _bos_port_bul()
+        await web.TCPSite(dis_runner, "127.0.0.1", dis_port).start()
+
+        tmp_kasa = tempfile.TemporaryDirectory()
+        sunucu = YerelYtAkisSunucusu(host="127.0.0.1", port=_bos_port_bul(), kasa_dizin=tmp_kasa.name)
+        await sunucu.baslat()
+        try:
+            session = sunucu._oturum_getir()
+            sonuc = await sunucu._ilk_64k_indir(
+                session,
+                f"http://127.0.0.1:{dis_port}/redir.mp3",
+                {"Accept-Encoding": "identity"},
+                "audio/mpeg",
+                None,
+                ssrf_kontrol=True,
+            )
+            self.assertIsNone(sonuc)
+            self.assertEqual(ic_isabet, 0)
+        finally:
+            await sunucu.durdur()
+            await dis_runner.cleanup()
+            await ic_runner.cleanup()
+            tmp_kasa.cleanup()
 
     async def test_universal_u_endpoint_streaming_and_scrubbing(self) -> None:
         payload = bytes((i * 53) % 256 for i in range(140_000))
@@ -2719,10 +2767,11 @@ class TestV2StudioQualityAndFeatures(unittest.IsolatedAsyncioTestCase):
         temiz = _lrc_temizle("[00:12.34] İlk satır\n[00:15.00] İkinci satır\n\n[00:20.00] Nakarat")
         self.assertEqual(temiz, "İlk satır\nİkinci satır\n\nNakarat")
 
+        import json
         sahte_yanit = MagicMock()
         sahte_yanit.status = 200
-        sahte_yanit.json = AsyncMock(
-            return_value=[
+        sahte_govde = json.dumps(
+            [
                 {
                     "trackName": "Tekel Mavisi",
                     "artistName": "No.1",
@@ -2730,7 +2779,9 @@ class TestV2StudioQualityAndFeatures(unittest.IsolatedAsyncioTestCase):
                     "syncedLyrics": "[00:01.00] Gece sokaklar boş\n[00:04.50] Duman ağır",
                 }
             ]
-        )
+        ).encode("utf-8")
+        sahte_yanit.content = MagicMock()
+        sahte_yanit.content.read = AsyncMock(return_value=sahte_govde)
         sahte_ctx = MagicMock()
         sahte_ctx.__aenter__ = AsyncMock(return_value=sahte_yanit)
         sahte_ctx.__aexit__ = AsyncMock(return_value=False)

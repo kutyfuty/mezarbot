@@ -217,3 +217,39 @@ def test_env_not_tracked_by_git() -> None:
             text=True,
         )
         assert res.stdout.strip() == ""
+
+
+def test_security_config_masking_and_subprocess_env(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from utils.guvenlik import alt_surec_ortami, hassas_metin_maskele
+
+    cfg_file = tmp_path / "config_bad.json"
+    cfg_file.write_text(
+        '{"ek_coglar": ["os", "cogs_devre_disi.eski", "cogs.yardim", "cogs.bad;rm"], "lavalink_uri": "file:///etc/passwd"}',
+        encoding="utf-8",
+    )
+    cfg = config_yukle(cfg_file)
+    assert cfg.ek_coglar == ("cogs.yardim",)
+    assert cfg.lavalink_uri == "http://127.0.0.1:2333"
+
+    sahte_discord = ".".join(["MTEyMjMzNDQ1NTY2Nzc4ODk5", "ABCDEF", "a" * 28])
+    sahte_groq = "gsk_" + ("1" * 24)
+    ham = (
+        f"tok={sahte_discord} "
+        f"key={sahte_groq} "
+        "url=http://127.0.0.1:2339/stream/abc.webm?t=secretToken123"
+    )
+    maskeli = hassas_metin_maskele(ham)
+    assert "MTEyMjMz" not in maskeli
+    assert sahte_groq not in maskeli
+    assert "secretToken123" not in maskeli
+    assert "<REDACTED>" in maskeli
+
+    monkeypatch.setenv("DISCORD_TOKEN", "fake-discord-token")
+    monkeypatch.setenv("GROQ_API_KEY", "fake-groq-key")
+    monkeypatch.setenv("LAVALINK_PASSWORD", "fake-lavalink-password")
+    temiz_env = alt_surec_ortami()
+    assert "DISCORD_TOKEN" not in temiz_env
+    assert "GROQ_API_KEY" not in temiz_env
+    assert "LAVALINK_PASSWORD" not in temiz_env

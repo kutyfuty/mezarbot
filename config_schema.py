@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -16,6 +17,7 @@ from typing import Any
 logger = logging.getLogger("MezarBot.Config")
 
 GECERLI_DURUM_TIPLERI = frozenset({"playing", "watching", "listening", "competing"})
+_COG_MODUL_RE = re.compile(r"^cogs\.[A-Za-z_][A-Za-z0-9_.]*$")
 
 
 def _id_coz(deger: Any, alan: str) -> int | None:
@@ -93,12 +95,21 @@ def config_yukle(yol: str | Path) -> BotYapilandirma:
     sahip_id = _id_coz(ham.get("sahip_id"), "sahip_id")
     guvenilir = _id_listesi_coz(ham.get("guvenilir_idler"), "guvenilir_idler")
     durumlar = _durum_listesi_coz(ham.get("durum_mesajlari"))
-    ek_coglar = tuple(
-        str(c).strip()
-        for c in (ham.get("ek_coglar") or [])
-        if str(c).strip() and not str(c).strip().startswith("cogs_devre_disi")
-    )
+    ek_coglar_liste: list[str] = []
+    for ham_cog in ham.get("ek_coglar") or []:
+        cog_adi = str(ham_cog).strip()
+        if not cog_adi or cog_adi.startswith("cogs_devre_disi"):
+            continue
+        if not _COG_MODUL_RE.match(cog_adi):
+            logger.warning("config.json: geçersiz ek cog yolu yok sayıldı: %s", cog_adi)
+            continue
+        ek_coglar_liste.append(cog_adi)
+    ek_coglar = tuple(ek_coglar_liste)
+
     lavalink_uri = str(ham.get("lavalink_uri") or "http://127.0.0.1:2333").strip() or "http://127.0.0.1:2333"
+    if not lavalink_uri.lower().startswith(("http://", "https://")):
+        logger.warning("config.json: geçersiz lavalink_uri şeması, varsayılana dönülüyor.")
+        lavalink_uri = "http://127.0.0.1:2333"
 
     return BotYapilandirma(
         prefix=prefix,

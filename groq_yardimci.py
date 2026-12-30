@@ -12,6 +12,8 @@ import re
 
 from groq import Groq
 
+from utils.guvenlik import hassas_metin_maskele
+
 logger = logging.getLogger("MezarBot.Groq")
 
 AI_MODELLERI = (
@@ -35,7 +37,7 @@ def groq_istemci() -> Groq | None:
         try:
             _istemci = Groq(api_key=anahtar)
         except Exception as e:  # noqa: BLE001
-            logger.error("Groq başlatma hatası: %s", e)
+            logger.error("Groq başlatma hatası: %s", hassas_metin_maskele(e))
             return None
     return _istemci
 
@@ -60,7 +62,7 @@ def groq_tamamla(client, mesajlar, temperature, max_tokens, modeller=AI_MODELLER
                 return metin
             son_hata = f"{model}: boş cevap"
         except Exception as e:  # noqa: BLE001
-            son_hata = f"{model}: {e}"
+            son_hata = f"{model}: {hassas_metin_maskele(e)}"
             logger.warning("Sohbet modeli başarısız, sıradaki deneniyor — %s", son_hata[:200])
-    logger.error("Sohbet Asistanı: tüm modeller başarısız — %s", str(son_hata)[:300])
+    logger.error("Sohbet Asistanı: tüm modeller başarısız — %s", hassas_metin_maskele(son_hata)[:300])
     return None

@@ -25,6 +25,7 @@ from discord.ext import commands, tasks
 from database import db, seviye_icin_xp
 from dil import aciklama, komut_adi, metin, secenek_adi
 from utils.errors import hata_gonder
+from utils.guvenlik import guvenli_xml_mi, rol_atanabilir_mi
 from utils.ui_kit import (
     RENK_ANA,
     basari_karti,
@@ -50,7 +51,7 @@ YT_ATOM_NS = {
 
 def youtube_rss_coz(xml_metin: str) -> dict[str, str] | None:
     """YouTube Atom RSS çıktısından en son videonun bilgilerini çıkarır."""
-    if not xml_metin or not xml_metin.strip():
+    if not xml_metin or not xml_metin.strip() or not guvenli_xml_mi(xml_metin):
         return None
     try:
         kok = ET.fromstring(xml_metin)
@@ -139,6 +140,15 @@ def _youtube_kanal_id_temizle(girdi: str) -> str:
     return temiz.lstrip("@")
 
 
+async def _sinirli_metin_oku(
+    resp: aiohttp.ClientResponse, azami_bayt: int = 524_288
+) -> str | None:
+    veri = await resp.content.read(azami_bayt + 1)
+    if len(veri) > azami_bayt:
+        return None
+    return veri.decode("utf-8", "replace")
+
+
 class Etkilesim(commands.Cog):
     def __init__(self, bot: commands.Bot) -> None:
         self.bot = bot
@@ -173,7 +183,11 @@ class Etkilesim(commands.Cog):
             for r in roller
             if int(r["seviye"]) <= seviye
         ]
-        temiz = [r for r in eklenecek if r is not None and r not in member.roles]
+        temiz = [
+            r
+            for r in eklenecek
+            if r is not None and r not in member.roles and rol_atanabilir_mi(member.guild, None, r)
+        ]
         if temiz:
             try:
                 await member.add_roles(*temiz, reason=f"MezarBot seviye {seviye}")
@@ -275,7 +289,9 @@ class Etkilesim(commands.Cog):
             async with self._http.get(url) as resp:
                 if resp.status != 200:
                     return None
-                html = await resp.text()
+                html = await _sinirli_metin_oku(resp, 1_572_864)
+                if not html:
+                    return None
         except (aiohttp.ClientError, TimeoutError, OSError):
             return None
         eslesme = re.search(r'"channelId":"(UC[0-9A-Za-z_-]{20,})"', html)
@@ -320,7 +336,8 @@ class Etkilesim(commands.Cog):
                 async with self._http.get(url) as resp:
                     if resp.status != 200:
                         return None
-                    return youtube_rss_coz(await resp.text())
+                    xml_metin = await _sinirli_metin_oku(resp, 524_288)
+                    return youtube_rss_coz(xml_metin) if xml_metin else None
             except (aiohttp.ClientError, TimeoutError, ValueError, OSError):
                 return None
 
@@ -353,7 +370,8 @@ class Etkilesim(commands.Cog):
                 async with self._http.get(f"https://decapi.me/twitch/uptime/{hedef.lower()}") as resp:
                     if resp.status != 200:
                         return None
-                    metin_cevap = (await resp.text()).strip()
+                    ham_cevap = await _sinirli_metin_oku(resp, 1024)
+                    metin_cevap = (ham_cevap or "").strip()
                     if not metin_cevap or "offline" in metin_cevap.lower() or "error" in metin_cevap.lower():
                         return None
                     # Günlük yayın kimliği (aynı yayında tekrar bildirim atmamak için saatlik kova)
@@ -515,6 +533,7 @@ class Etkilesim(commands.Cog):
         name=komut_adi("ayarla", "set"),
         description=aciklama("Bir seviye için ödül rolü tanımlar", "Assign a role reward to a level"),
     )
+    @app_commands.checks.has_permissions(manage_roles=True)
     @app_commands.rename(seviye=secenek_adi("seviye", "level"), rol=secenek_adi("rol", "role"))
     async def seviye_rol_ayarla(
         self,
@@ -524,6 +543,9 @@ class Etkilesim(commands.Cog):
     ) -> None:
         await guvenli_ertele(interaction, gizli=True)
         assert interaction.guild is not None
+        if not rol_atanabilir_mi(interaction.guild, interaction.user, rol):
+            await hata_gonder(interaction, "dokunulmaz")
+            return
         await db.seviye_rolu_ayarla(interaction.guild.id, seviye, rol.id)
         await guvenli_yanit(
             interaction,
@@ -543,6 +565,7 @@ class Etkilesim(commands.Cog):
         name=komut_adi("sil", "remove"),
         description=aciklama("Bir seviyenin ödül rolünü kaldırır", "Remove a level role reward"),
     )
+    @app_commands.checks.has_permissions(manage_roles=True)
     @app_commands.rename(seviye=secenek_adi("seviye", "level"))
     async def seviye_rol_sil(
         self, interaction: discord.Interaction, seviye: app_commands.Range[int, 1, 200]
@@ -566,6 +589,7 @@ class Etkilesim(commands.Cog):
         name=komut_adi("liste", "list"),
         description=aciklama("Tanımlı seviye rollerini gösterir", "List configured level roles"),
     )
+    @app_commands.checks.has_permissions(manage_roles=True)
     async def seviye_rol_liste(self, interaction: discord.Interaction) -> None:
         await guvenli_ertele(interaction, gizli=True)
         assert interaction.guild is not None
@@ -594,6 +618,7 @@ class Etkilesim(commands.Cog):
         name=komut_adi("ekle", "add"),
         description=aciklama("Yeni bir YouTube, Twitch veya Kick kanalı takibe alır", "Add a YouTube, Twitch, or Kick alert"),
     )
+    @app_commands.checks.has_permissions(manage_guild=True)
     @app_commands.rename(
         platform=secenek_adi("platform", "platform"),
         hedef=secenek_adi("hedef", "channel-name"),
@@ -674,6 +699,7 @@ class Etkilesim(commands.Cog):
         name=komut_adi("sil", "remove"),
         description=aciklama("Kayıtlı bir yayın/video takibini kaldırır", "Remove an existing stream/upload alert"),
     )
+    @app_commands.checks.has_permissions(manage_guild=True)
     @app_commands.rename(platform=secenek_adi("platform", "platform"), hedef=secenek_adi("hedef", "channel-name"))
     @app_commands.choices(
         platform=[
@@ -707,6 +733,7 @@ class Etkilesim(commands.Cog):
         name=komut_adi("liste", "list"),
         description=aciklama("Bu sunucudaki tüm aktif yayın takiplerini listeler", "List all active alerts in this server"),
     )
+    @app_commands.checks.has_permissions(manage_guild=True)
     async def takip_liste(self, interaction: discord.Interaction) -> None:
         await guvenli_ertele(interaction, gizli=True)
         assert interaction.guild is not None

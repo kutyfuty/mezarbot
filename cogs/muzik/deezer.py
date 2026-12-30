@@ -10,6 +10,7 @@ MezarBot v2 — Çerezsiz / Anahtarsız Deezer REST İstemcisi (https://api.deez
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import re
 import time
@@ -26,6 +27,7 @@ DEEZER_ZAMAN_ASIMI_SN: float = 4.5
 DEEZER_KISA_ZAMAN_ASIMI_SN: float = 4.0
 DEEZER_RADYO_TTL_SN: float = 30 * 60.0
 DEEZER_RADYO_MAKS_KAYIT: int = 128
+DEEZER_MAKS_YANIT_BAYT: int = 1_048_576
 
 _DEEZER_HOSTLAR: frozenset[str] = frozenset(
     {"deezer.com", "www.deezer.com", "m.deezer.com"}
@@ -132,7 +134,11 @@ async def _json_getir(yol: str) -> dict[str, object] | None:
             if yanit.status != 200:
                 logger.debug("Deezer API HTTP %s: %s", yanit.status, yol)
                 return None
-            veri = await yanit.json(content_type=None)
+            ham = await yanit.content.read(DEEZER_MAKS_YANIT_BAYT + 1)
+            if len(ham) > DEEZER_MAKS_YANIT_BAYT:
+                logger.warning("Deezer API yanıtı boyut sınırını aştı: %s", yol)
+                return None
+            veri = json.loads(ham.decode("utf-8", "replace"))
     except (aiohttp.ClientError, TimeoutError, ValueError, OSError) as hata:
         logger.debug("Deezer API hatası (%s): %s", yol, hata)
         return None

@@ -38,14 +38,17 @@ import shutil
 import socket
 import time
 from collections import OrderedDict
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, urljoin, urlparse
 
 import aiohttp
 from aiohttp import web
 from aiohttp.client_exceptions import ClientConnectionResetError
+
+from utils.guvenlik import alt_surec_ortami, hassas_metin_maskele
 
 try:
     import yt_dlp as _YTDLP_MODUL  # type: ignore[import-not-found]
@@ -189,9 +192,20 @@ def _ffmpeg_yolu_bul() -> str | None:
     return shutil.which("ffmpeg")
 
 
+_NAT64_AGI = ipaddress.IPv6Network("64:ff9b::/96")
+
+
 def _genel_ip_mi(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
-    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
-        ip = ip.ipv4_mapped
+    if isinstance(ip, ipaddress.IPv6Address):
+        if ip.ipv4_mapped is not None:
+            ip = ip.ipv4_mapped
+        elif ip.sixtofour is not None:
+            ip = ip.sixtofour
+        elif ip.teredo is not None:
+            sunucu_ip, istemci_ip = ip.teredo
+            return _genel_ip_mi(sunucu_ip) and _genel_ip_mi(istemci_ip)
+        elif ip in _NAT64_AGI:
+            ip = ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF)
     return bool(ip.is_global) and not (
         ip.is_private
         or ip.is_loopback
@@ -564,6 +578,7 @@ def _ytdlp_secenekleri_hazirla(
         "no_warnings": True,
         "noplaylist": True,
         "skip_download": True,
+        "nocheckcertificate": False,
         "socket_timeout": 10,
         "ignore_no_formats_error": False,
     }
@@ -749,6 +764,7 @@ class YerelYtAkisSunucusu:
         self._kasa_toplam_bayt: int = 0
         self._kasa_hazirlandi: bool = False
         self._aktif_surecler: set[asyncio.subprocess.Process] = set()
+        self._alt_surec_semafor = asyncio.Semaphore(4)
         self._ytdlp_executor: ThreadPoolExecutor | None = ThreadPoolExecutor(
             max_workers=_YTDLP_SICAK_ISCI_SAYISI,
             thread_name_prefix="ytdlp-warm",
@@ -1100,6 +1116,62 @@ class YerelYtAkisSunucusu:
         finally:
             self._kasa_aktif.discard(vid)
 
+    @asynccontextmanager
+    async def _guvenli_get(
+        self,
+        session: aiohttp.ClientSession,
+        url: str,
+        *,
+        headers: dict[str, str] | None = None,
+        timeout: aiohttp.ClientTimeout | None = None,
+        maks_yonlendirme: int = 5,
+    ) -> AsyncIterator[aiohttp.ClientResponse]:
+        """HTTP yönlendirmelerini takip etmeden önce her hedef URL'yi SSRF kontrolünden geçirir."""
+        mevcut_url = url
+        mevcut_hdrs = dict(headers or {})
+        try:
+            ilk_host = (urlparse(mevcut_url).hostname or "").lower()
+        except ValueError:
+            ilk_host = ""
+
+        for _ in range(maks_yonlendirme + 1):
+            istek_kw: dict[str, object] = {
+                "headers": mevcut_hdrs,
+                "allow_redirects": False,
+            }
+            if timeout is not None:
+                istek_kw["timeout"] = timeout
+            resp = await session.get(mevcut_url, **istek_kw)  # type: ignore[arg-type]
+            konum = resp.headers.get("Location")
+            if resp.status in (301, 302, 303, 307, 308) and konum:
+                sonraki = urljoin(str(resp.url), konum)
+                resp.release()
+                if not await asyncio.to_thread(guvenli_genel_url_mi, sonraki):
+                    logger.warning(
+                        "SSRF koruması yönlendirme hedefini engelledi: %s",
+                        hassas_metin_maskele(sonraki)[:120],
+                    )
+                    raise aiohttp.ClientError("SSRF redirect blocked")
+                try:
+                    yeni_host = (urlparse(sonraki).hostname or "").lower()
+                except ValueError:
+                    yeni_host = ""
+                if yeni_host and ilk_host and yeni_host != ilk_host:
+                    mevcut_hdrs = {
+                        k: v
+                        for k, v in mevcut_hdrs.items()
+                        if k.lower() not in ("authorization", "cookie")
+                    }
+                    ilk_host = yeni_host
+                mevcut_url = sonraki
+                continue
+            try:
+                yield resp
+            finally:
+                resp.release()
+            return
+        raise aiohttp.ClientError("Too many redirects")
+
     async def _kasa_indir_ve_kaydet(
         self,
         kayit: _AkisKaydi,
@@ -1127,7 +1199,7 @@ class YerelYtAkisSunucusu:
                     **(aktif.http_headers or {}),
                     "Range": f"bytes={pos}-{seg_son}",
                 }
-                async with session.get(aktif.stream_url, headers=istek_hdrs) as upstream:
+                async with self._guvenli_get(session, aktif.stream_url, headers=istek_hdrs) as upstream:
                     if upstream.status == 403 and not yeniden_cozuldu:
                         yeniden_cozuldu = True
                         yeni = await self._yeniden_cozumle(aktif.video_id, aktif)
@@ -1705,6 +1777,7 @@ class YerelYtAkisSunucusu:
             "-f",
             format_spec,
             "-j",
+            "--",
             hedef_url,
         ]
         proc: asyncio.subprocess.Process | None = None
@@ -1713,6 +1786,7 @@ class YerelYtAkisSunucusu:
                 *cmd,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
+                env=alt_surec_ortami(),
             )
             self._aktif_surecler.add(proc)
             stdout, stderr = await asyncio.wait_for(
@@ -1733,7 +1807,7 @@ class YerelYtAkisSunucusu:
                 self._aktif_surecler.discard(proc)
 
         if proc.returncode != 0 or not stdout:
-            err_txt = stderr.decode("utf-8", "replace").strip()[:240]
+            err_txt = hassas_metin_maskele(stderr.decode("utf-8", "replace").strip())[:240]
             return None, err_txt or f"rc={proc.returncode}"
         try:
             ilk_satir = stdout.decode("utf-8", "replace").strip().splitlines()[0]
@@ -1780,7 +1854,7 @@ class YerelYtAkisSunucusu:
             return await self._ytdlp_json_subprocess(
                 hedef_url, ek_arg, format_spec=format_spec
             )
-        return bilgi, hata
+        return bilgi, hassas_metin_maskele(hata)[:240]
 
     async def _ilk_64k_indir(
         self,
@@ -1794,8 +1868,8 @@ class YerelYtAkisSunucusu:
     ) -> tuple[bytes, int | None, str] | None:
         istek_hdrs = {**headers, "Range": f"bytes=0-{ILK_ONBELLEK_BOYUT - 1}"}
         try:
-            async with session.get(
-                stream_url, headers=istek_hdrs, timeout=self._probe_timeout
+            async with self._guvenli_get(
+                session, stream_url, headers=istek_hdrs, timeout=self._probe_timeout
             ) as upstream:
                 if ssrf_kontrol:
                     son_url = str(upstream.url)
@@ -2166,7 +2240,7 @@ class YerelYtAkisSunucusu:
 
             istek_hdrs = {**(aktif.http_headers or {}), "Range": rng_deger}
             try:
-                async with session.get(aktif.stream_url, headers=istek_hdrs) as upstream:
+                async with self._guvenli_get(session, aktif.stream_url, headers=istek_hdrs) as upstream:
                     if upstream.status == 403 and not yeniden_cozuldu:
                         yeniden_cozuldu = True
                         yeni = await _yeniden_coz(aktif)
@@ -2282,7 +2356,7 @@ class YerelYtAkisSunucusu:
 
             istek_hdrs = {**(aktif.http_headers or {}), "Range": rng_deger}
             try:
-                async with session.get(aktif.stream_url, headers=istek_hdrs) as upstream:
+                async with self._guvenli_get(session, aktif.stream_url, headers=istek_hdrs) as upstream:
                     if upstream.status == 403 and not yeniden_cozuldu:
                         yeniden_cozuldu = True
                         yeni = await _yeniden_coz(aktif)
@@ -2338,81 +2412,92 @@ class YerelYtAkisSunucusu:
     async def _alt_surec_aktar(
         self, request: web.Request, vid: str, tercih_profil: str, content_type: str
     ) -> web.StreamResponse:
-        yt_url = f"https://www.youtube.com/watch?v={vid}"
-        profiller = sorted(
-            _COZUM_PROFILLERI, key=lambda item: 0 if item[0] == tercih_profil else 1
-        )
-        proc: asyncio.subprocess.Process | None = None
-        ilk_parca = b""
-        son_hata = ""
-        for _profil_adi, ek_arg in profiller:
-            cmd = [
-                YTDLP_YOL,
-                "-q",
-                "--no-warnings",
-                "--no-playlist",
-                *ek_arg,
-                "-f",
-                _YTDLP_FORMAT_SECICI,
-                "-o",
-                "-",
-                yt_url,
-            ]
-            p = await asyncio.create_subprocess_exec(
-                *cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
-            )
-            self._aktif_surecler.add(p)
-            assert p.stdout is not None
-            try:
-                veri = await asyncio.wait_for(p.stdout.read(16384), timeout=15.0)
-            except TimeoutError:
-                await self._sureci_kapat(p)
-                son_hata = "timeout"
-                continue
-            except asyncio.CancelledError:
-                await self._sureci_kapat(p)
-                return web.Response(status=499)
-            if veri:
-                proc = p
-                ilk_parca = veri
-                break
-            err = b""
-            if p.stderr:
-                try:
-                    err = await asyncio.wait_for(p.stderr.read(512), timeout=2.0)
-                except TimeoutError:
-                    pass
-            await self._sureci_kapat(p)
-            son_hata = err.decode("utf-8", "replace").strip()
-
-        if proc is None or not ilk_parca:
-            logger.warning("yt-dlp alt süreç boş akış (%s): %s", vid, son_hata)
-            return web.Response(status=502, text="Empty audio stream")
-
-        resp = web.StreamResponse(
-            status=200,
-            headers={
-                "Content-Type": content_type,
-                "Accept-Ranges": "none",
-                "Cache-Control": "no-store",
-            },
-        )
         try:
-            await resp.prepare(request)
-            await resp.write(ilk_parca)
-            assert proc.stdout is not None
-            while not _istemci_kapandi_mi(request):
-                parca = await proc.stdout.read(AKIS_PARCA_BOYUTU)
-                if not parca:
+            await asyncio.wait_for(self._alt_surec_semafor.acquire(), timeout=10.0)
+        except TimeoutError:
+            return web.Response(status=503, text="Stream worker busy")
+        try:
+            yt_url = f"https://www.youtube.com/watch?v={vid}"
+            profiller = sorted(
+                _COZUM_PROFILLERI, key=lambda item: 0 if item[0] == tercih_profil else 1
+            )
+            proc: asyncio.subprocess.Process | None = None
+            ilk_parca = b""
+            son_hata = ""
+            for _profil_adi, ek_arg in profiller:
+                cmd = [
+                    YTDLP_YOL,
+                    "-q",
+                    "--no-warnings",
+                    "--no-playlist",
+                    *ek_arg,
+                    "-f",
+                    _YTDLP_FORMAT_SECICI,
+                    "-o",
+                    "-",
+                    "--",
+                    yt_url,
+                ]
+                p = await asyncio.create_subprocess_exec(
+                    *cmd,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE,
+                    env=alt_surec_ortami(),
+                )
+                self._aktif_surecler.add(p)
+                assert p.stdout is not None
+                try:
+                    veri = await asyncio.wait_for(p.stdout.read(16384), timeout=15.0)
+                except TimeoutError:
+                    await self._sureci_kapat(p)
+                    son_hata = "timeout"
+                    continue
+                except asyncio.CancelledError:
+                    await self._sureci_kapat(p)
+                    return web.Response(status=499)
+                if veri:
+                    proc = p
+                    ilk_parca = veri
                     break
-                await resp.write(parca)
-            if not _istemci_kapandi_mi(request):
-                await resp.write_eof()
-        except _KAPANIS_HATALARI:
-            pass
+                err = b""
+                if p.stderr:
+                    try:
+                        err = await asyncio.wait_for(p.stderr.read(512), timeout=2.0)
+                    except TimeoutError:
+                        pass
+                await self._sureci_kapat(p)
+                son_hata = hassas_metin_maskele(err.decode("utf-8", "replace").strip())
+
+            if proc is None or not ilk_parca:
+                logger.warning("yt-dlp alt süreç boş akış (%s): %s", vid, son_hata)
+                return web.Response(status=502, text="Empty audio stream")
+
+            resp = web.StreamResponse(
+                status=200,
+                headers={
+                    "Content-Type": content_type,
+                    "Accept-Ranges": "none",
+                    "Cache-Control": "no-store",
+                },
+            )
+            try:
+                await resp.prepare(request)
+                await resp.write(ilk_parca)
+                assert proc.stdout is not None
+                while not _istemci_kapandi_mi(request):
+                    parca = await proc.stdout.read(AKIS_PARCA_BOYUTU)
+                    if not parca:
+                        break
+                    await resp.write(parca)
+                if not _istemci_kapandi_mi(request):
+                    await resp.write_eof()
+            except _KAPANIS_HATALARI:
+                pass
+            finally:
+                await self._sureci_kapat(proc)
+            return resp
         finally:
-            await self._sureci_kapat(proc)
-        return resp
+            self._alt_surec_semafor.release()
 
     async def _url_alt_surec_aktar(
         self, request: web.Request, kayit: _UrlAkisKaydi
@@ -2421,6 +2506,10 @@ class YerelYtAkisSunucusu:
         HLS/DASH/canlı veya MP4/video konteynerleri için `yt-dlp -o -` (+ mevcutsa
         `ffmpeg -vn -c:a libopus -f webm pipe:1`) boru hattı ile akış sağlar.
         """
+        try:
+            await asyncio.wait_for(self._alt_surec_semafor.acquire(), timeout=10.0)
+        except TimeoutError:
+            return web.Response(status=503, text="Stream worker busy")
         ffmpeg_yol = _ffmpeg_yolu_bul() if kayit.mod == "ffmpeg" else None
         ek_arg: list[str] = []
         if kayit.yt_video_id:
@@ -2443,6 +2532,7 @@ class YerelYtAkisSunucusu:
             _YTDLP_FORMAT_SECICI,
             "-o",
             "-",
+            "--",
             kayit.hedef_url,
         ]
 
@@ -2452,12 +2542,14 @@ class YerelYtAkisSunucusu:
         w_fd: int | None = None
 
         try:
+            temiz_env = alt_surec_ortami()
             if ffmpeg_yol:
                 r_fd, w_fd = os.pipe()
                 ytdlp_proc = await asyncio.create_subprocess_exec(
                     *ytdlp_cmd,
                     stdout=w_fd,
                     stderr=asyncio.subprocess.PIPE,
+                    env=temiz_env,
                 )
                 self._aktif_surecler.add(ytdlp_proc)
                 os.close(w_fd)
@@ -2468,6 +2560,8 @@ class YerelYtAkisSunucusu:
                     "-hide_banner",
                     "-loglevel",
                     "error",
+                    "-protocol_whitelist",
+                    "pipe,fd",
                     "-i",
                     "pipe:0",
                     "-vn",
@@ -2496,6 +2590,7 @@ class YerelYtAkisSunucusu:
                     stdin=r_fd,
                     stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.PIPE,
+                    env=temiz_env,
                 )
                 self._aktif_surecler.add(ffmpeg_proc)
                 os.close(r_fd)
@@ -2507,6 +2602,7 @@ class YerelYtAkisSunucusu:
                     *ytdlp_cmd,
                     stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.PIPE,
+                    env=temiz_env,
                 )
                 self._aktif_surecler.add(ytdlp_proc)
                 cikti_proc = ytdlp_proc
@@ -2532,7 +2628,9 @@ class YerelYtAkisSunucusu:
                         try:
                             err_b = await asyncio.wait_for(p.stderr.read(512), timeout=1.5)
                             if err_b:
-                                err_txt = err_b.decode("utf-8", "replace").strip()
+                                err_txt = hassas_metin_maskele(
+                                    err_b.decode("utf-8", "replace").strip()
+                                )
                                 break
                         except TimeoutError:
                             pass
@@ -2580,6 +2678,7 @@ class YerelYtAkisSunucusu:
                 await self._sureci_kapat(ffmpeg_proc)
             if ytdlp_proc is not None:
                 await self._sureci_kapat(ytdlp_proc)
+            self._alt_surec_semafor.release()
 
     async def _sureci_kapat(self, proc: asyncio.subprocess.Process) -> None:
         self._aktif_surecler.discard(proc)

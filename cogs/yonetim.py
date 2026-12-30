@@ -335,6 +335,12 @@ class UyariYonetimView(discord.ui.LayoutView):
             )
 
             async def _sil_cb(interaction: discord.Interaction) -> None:
+                if (
+                    not isinstance(interaction.user, discord.Member)
+                    or not interaction.user.guild_permissions.moderate_members
+                ):
+                    await hata_gonder(interaction, "yetki_yok")
+                    return
                 await guvenli_ertele(interaction, dusunuyor=False)
                 uid = int(secici.values[0])
                 await db.uyari_sil(self.guild_id, uid)
@@ -354,6 +360,12 @@ class UyariYonetimView(discord.ui.LayoutView):
             )
 
             async def _temizle_cb(interaction: discord.Interaction) -> None:
+                if (
+                    not isinstance(interaction.user, discord.Member)
+                    or not interaction.user.guild_permissions.moderate_members
+                ):
+                    await hata_gonder(interaction, "yetki_yok")
+                    return
                 await guvenli_ertele(interaction, dusunuyor=False)
                 await db.uyarilari_temizle(self.guild_id, self.hedef.id)
                 self.uyarilar = []
@@ -994,6 +1006,7 @@ class Yonetim(commands.Cog):
         description=aciklama("Bir üyeye kayıtlı uyarı verir", "Issue a recorded warning to a member"),
     )
     @app_commands.default_permissions(moderate_members=True)
+    @app_commands.checks.has_permissions(moderate_members=True)
     @app_commands.guild_only()
     @app_commands.rename(uye=secenek_adi("uye", "member"), sebep=secenek_adi("sebep", "reason"))
     @app_commands.describe(
@@ -1032,6 +1045,7 @@ class Yonetim(commands.Cog):
         ),
     )
     @app_commands.default_permissions(moderate_members=True)
+    @app_commands.checks.has_permissions(moderate_members=True)
     @app_commands.guild_only()
     @app_commands.rename(
         uye=secenek_adi("uye", "member"),
@@ -1063,6 +1077,7 @@ class Yonetim(commands.Cog):
         description=aciklama("Bir üyenin susturma cezasını kaldırır", "Remove an active timeout from a member"),
     )
     @app_commands.default_permissions(moderate_members=True)
+    @app_commands.checks.has_permissions(moderate_members=True)
     @app_commands.guild_only()
     @app_commands.rename(uye=secenek_adi("uye", "member"), sebep=secenek_adi("sebep", "reason"))
     @app_commands.describe(
@@ -1115,6 +1130,7 @@ class Yonetim(commands.Cog):
         description=aciklama("Bir üyeyi sunucudan atar", "Kick a member from the server"),
     )
     @app_commands.default_permissions(kick_members=True)
+    @app_commands.checks.has_permissions(kick_members=True)
     @app_commands.guild_only()
     @app_commands.rename(uye=secenek_adi("uye", "member"), sebep=secenek_adi("sebep", "reason"))
     @app_commands.describe(
@@ -1167,6 +1183,7 @@ class Yonetim(commands.Cog):
         description=aciklama("Bir üyeyi sunucudan yasaklar", "Ban a member from the server"),
     )
     @app_commands.default_permissions(ban_members=True)
+    @app_commands.checks.has_permissions(ban_members=True)
     @app_commands.guild_only()
     @app_commands.rename(
         uye=secenek_adi("uye", "member"),
@@ -1228,6 +1245,7 @@ class Yonetim(commands.Cog):
         description=aciklama("Kullanıcı ID ile yasağı kaldırır", "Unban a user by their Discord user ID"),
     )
     @app_commands.default_permissions(ban_members=True)
+    @app_commands.checks.has_permissions(ban_members=True)
     @app_commands.guild_only()
     @app_commands.rename(
         kullanici_id=secenek_adi("kullanici-id", "user-id"),
@@ -1285,6 +1303,7 @@ class Yonetim(commands.Cog):
         description=aciklama("Kanaldan toplu mesaj siler (1-100)", "Bulk delete messages from the channel (1-100)"),
     )
     @app_commands.default_permissions(manage_messages=True)
+    @app_commands.checks.has_permissions(manage_messages=True)
     @app_commands.guild_only()
     @app_commands.rename(adet=secenek_adi("adet", "amount"), uye=secenek_adi("uye", "member"))
     @app_commands.describe(
@@ -1339,6 +1358,7 @@ class Yonetim(commands.Cog):
         description=aciklama("Bir metin kanalında mesaj göndermeyi kilitler", "Lock a text channel for @everyone"),
     )
     @app_commands.default_permissions(manage_channels=True)
+    @app_commands.checks.has_permissions(manage_channels=True)
     @app_commands.guild_only()
     @app_commands.rename(kanal=secenek_adi("kanal", "channel"), sebep=secenek_adi("sebep", "reason"))
     @app_commands.describe(
@@ -1396,6 +1416,7 @@ class Yonetim(commands.Cog):
         description=aciklama("Kilitli bir metin kanalını tekrar açar", "Unlock a previously locked text channel"),
     )
     @app_commands.default_permissions(manage_channels=True)
+    @app_commands.checks.has_permissions(manage_channels=True)
     @app_commands.guild_only()
     @app_commands.rename(kanal=secenek_adi("kanal", "channel"), sebep=secenek_adi("sebep", "reason"))
     @app_commands.describe(
@@ -1456,6 +1477,7 @@ class Yonetim(commands.Cog):
         ),
     )
     @app_commands.default_permissions(manage_guild=True)
+    @app_commands.checks.has_permissions(manage_guild=True)
     @app_commands.guild_only()
     async def mod_ayar(self, interaction: discord.Interaction) -> None:
         await guvenli_ertele(interaction, gizli=True)

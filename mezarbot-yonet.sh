@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+umask 077
 DIZIN="/home/kutay/mezarbot-v2"
 PID_DOSYA="$DIZIN/mezarbot.pid"
 BOT_KILIT_DOSYA="$DIZIN/bot.lock"

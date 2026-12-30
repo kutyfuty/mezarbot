@@ -79,9 +79,9 @@ EN_VAGONLAR: tuple[str, ...] = (
 def aktif_vagonlar() -> list[str]:
     temel = list(EN_VAGONLAR if MEMBER_PROFILI else TR_VAGONLAR)
     for ek in EK_COGLAR:
-        if ek not in temel and not ek.startswith("cogs_devre_disi"):
+        if ek not in temel and ek.startswith("cogs.") and not ek.startswith("cogs_devre_disi"):
             temel.append(ek)
-    return [v for v in temel if importlib.util.find_spec(v) is not None]
+    return [v for v in temel if v.startswith("cogs.") and importlib.util.find_spec(v) is not None]
 
 
 def loglari_kur() -> None:
@@ -391,6 +391,7 @@ def baslat() -> None:
     if not token:
         logger.critical("DISCORD_TOKEN tanımlı değil; bot başlatılamıyor.")
         sys.exit(YAPILANDIRMA_CIKIS_KODU)
+    os.environ.pop("DISCORD_TOKEN", None)
 
     _opsiyonel_servisleri_raporla()
 

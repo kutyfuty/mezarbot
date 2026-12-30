@@ -401,3 +401,50 @@ async def test_mezarcafe_player_lookup_and_live_room_invite(tmp_path: pathlib.Pa
 
     assert len(sent_payloads) == 1
     assert sent_payloads[0].get("view") is not None
+
+
+async def test_role_escalation_sticky_admin_and_xml_safety(gecici_db: Veritabani) -> None:
+    from utils.guvenlik import rol_atanabilir_mi, tehlikeli_rol_izni_var_mi
+
+    r_safe = _SahteRol(10, 2)
+    r_safe.permissions = SimpleNamespace(administrator=False, manage_roles=False)
+    r_admin = _SahteRol(11, 2)
+    r_admin.permissions = SimpleNamespace(administrator=True, manage_roles=False)
+    r_high = _SahteRol(12, 8)
+    r_high.permissions = SimpleNamespace(administrator=False, manage_roles=False)
+
+    sid, uid = 6001, 6002
+    guild = SimpleNamespace(
+        id=sid,
+        owner_id=1,
+        me=SimpleNamespace(top_role=_SahteRol(99, 10)),
+        get_role=lambda rid: {10: r_safe, 11: r_admin}.get(rid),
+        get_channel=lambda cid: None,
+    )
+    junior_mod = SimpleNamespace(id=2, top_role=_SahteRol(50, 5))
+
+    assert tehlikeli_rol_izni_var_mi(r_safe) is False
+    assert tehlikeli_rol_izni_var_mi(r_admin) is True
+    assert rol_atanabilir_mi(guild, junior_mod, r_safe) is True
+    assert rol_atanabilir_mi(guild, junior_mod, r_admin) is False
+    assert rol_atanabilir_mi(guild, junior_mod, r_high) is False
+
+    # Sticky roles must NOT save or restore privileged admin roles
+    await gecici_db.karsilama_ayar_guncelle(sid, kalici_roller_aktif=True)
+    cog = Sunucu.__new__(Sunucu)
+    cog.bot = SimpleNamespace()
+    ayrilan = SimpleNamespace(
+        id=uid,
+        bot=False,
+        guild=guild,
+        roles=[r_safe, r_admin],
+        display_name="U",
+        mention=f"<@{uid}>",
+    )
+    await cog.on_member_remove(ayrilan)
+    assert await gecici_db.kalici_roller_getir(sid, uid) == [10]
+
+    # XML bomb / DTD / oversized payload guard
+    dtd_xml = '<?xml version="1.0"?><!DOCTYPE foo [<!ENTITY xxe "bar">]><feed/>'
+    assert youtube_rss_coz(dtd_xml) is None
+    assert youtube_rss_coz(" " * 600_000) is None

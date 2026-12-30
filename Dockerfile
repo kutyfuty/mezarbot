@@ -16,6 +16,9 @@ RUN pip install --no-cache-dir -r requirements.txt
 COPY . .
 # uid 1000 = çoğu Linux masaüstündeki ilk kullanıcı → ./data birimine yazabilir (farklıysa: sudo chown -R 1000 data)
 RUN useradd --uid 1000 --home /app/data mezarbot \
-    && mkdir -p /app/data/tmp && chown -R mezarbot /app
+    && mkdir -p /app/data/tmp \
+    && chmod -R a+rX /app \
+    && chown -R mezarbot:mezarbot /app/data \
+    && chmod 700 /app/data
 USER mezarbot
 CMD ["python", "main.py"]

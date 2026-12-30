@@ -71,6 +71,9 @@ class YapayZeka(commands.Cog):
                 "The Chat Assistant is currently unavailable.",
             )
 
+        kullanici_mesaji = (kullanici_mesaji or "").strip()[:1200]
+        if not kullanici_mesaji:
+            return ""
         gecmis_kopya = list(self.konusma_gecmisi[anahtar])
         yonerge = self.sistem_yonergesi
         istemci = self.client
@@ -133,7 +136,7 @@ class YapayZeka(commands.Cog):
             message.content.replace(f"<@{self.bot.user.id}>", "")
             .replace(f"<@!{self.bot.user.id}>", "")
             .strip()
-        )
+        )[:1200]
         if not temiz:
             return
 
@@ -146,7 +149,11 @@ class YapayZeka(commands.Cog):
         try:
             async with message.channel.typing():
                 yanit = await self.cevap_uret(anahtar, temiz)
-            await message.reply(yanit, mention_author=False)
+            await message.reply(
+                yanit,
+                mention_author=False,
+                allowed_mentions=discord.AllowedMentions.none(),
+            )
         except discord.HTTPException:
             pass
 

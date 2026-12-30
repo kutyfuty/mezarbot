@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+import time
 from typing import Any
 
 import discord
@@ -658,6 +659,14 @@ class OzelOda(commands.Cog):
                     return
                 await db.ozel_oda_sil(int(mevcut["kanal_id"]))
 
+            simdi_oda = time.monotonic()
+            self._olusturma_bekleme = {
+                uid: ts for uid, ts in self._olusturma_bekleme.items() if simdi_oda - ts < 120.0
+            }
+            if simdi_oda - self._olusturma_bekleme.get(member.id, 0.0) < 10.0:
+                return
+            self._olusturma_bekleme[member.id] = simdi_oda
+
             sablon = str(ayar.get("ad_sablonu") or metin("{kullanici} Odası", "{user}'s Room"))
             oda_adi = (
                 sablon.replace("{kullanici}", member.display_name)
@@ -736,6 +745,7 @@ class OzelOda(commands.Cog):
         ),
     )
     @app_commands.default_permissions(manage_channels=True)
+    @app_commands.checks.has_permissions(manage_channels=True)
     @app_commands.guild_only()
     async def ozel_oda(self, interaction: discord.Interaction) -> None:
         await guvenli_ertele(interaction, gizli=True)
