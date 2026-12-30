@@ -168,6 +168,7 @@ def test_static_zero_sync_sqlite3_and_no_default_tracemalloc() -> None:
         p
         for p in REPO_KOK.rglob("*.py")
         if ".venv" not in p.parts
+        and "venv" not in p.parts
         and ".git" not in p.parts
         and "tests" not in p.parts
     ]

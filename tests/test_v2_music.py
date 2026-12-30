@@ -9,9 +9,11 @@ import asyncio
 from collections import deque
 import logging
 import os
+import shutil
 import socket
 import struct
 import tempfile
+import threading
 import time
 import unittest
 from types import SimpleNamespace
@@ -55,6 +57,7 @@ from cogs.muzik.cog import (
     _dugum_canli_mi,
     _parca_serilestir,
 )
+import database
 from database import Veritabani
 from cogs.muzik.deezer import (
     DeezerParca,
@@ -75,6 +78,52 @@ from cogs.yardim import HIZLI_CALISTIRILABILIR, YardimMenu, _parametre_ornegi
 from dil import aktif_dil, dil_zorla
 from utils.timeparse import sure_bicimle, sure_coz, zaman_damgasi_bicimle
 from yapilandirma import LAVALINK_URI, lavalink_parolasi_oku
+
+_UT_GECICI_DIZIN: str | None = None
+
+
+def _ut_tekil_db_sifirla(yeni_yol: str | None = None) -> None:
+    tekil = database.db
+    gorev = tekil._wal_gorevi
+    if gorev is not None:
+        if not gorev.done():
+            try:
+                if not gorev.get_loop().is_closed():
+                    gorev.cancel()
+            except RuntimeError:
+                pass
+        tekil._wal_gorevi = None
+
+    conn = tekil._baglanti
+    tekil._baglanti = None
+    if conn is not None:
+        if hasattr(conn, "stop"):
+            conn.stop()
+        else:
+            try:
+                asyncio.run(conn.close())
+            except RuntimeError:
+                pass
+        if isinstance(conn, threading.Thread) and conn.is_alive():
+            conn.join(timeout=2.0)
+
+    tekil._kilit = asyncio.Lock()
+    if yeni_yol is not None:
+        tekil.yol = os.path.abspath(yeni_yol)
+
+
+def setUpModule() -> None:
+    global _UT_GECICI_DIZIN
+    _UT_GECICI_DIZIN = tempfile.mkdtemp(prefix="mezarbot_ut_")
+    _ut_tekil_db_sifirla(os.path.join(_UT_GECICI_DIZIN, "singleton_ut.db"))
+
+
+def tearDownModule() -> None:
+    global _UT_GECICI_DIZIN
+    _ut_tekil_db_sifirla()
+    if _UT_GECICI_DIZIN is not None:
+        shutil.rmtree(_UT_GECICI_DIZIN, ignore_errors=True)
+        _UT_GECICI_DIZIN = None
 
 
 def _bos_port_bul() -> int:
