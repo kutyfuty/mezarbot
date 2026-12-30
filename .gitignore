@@ -41,3 +41,8 @@ bin/
 # YouTube çerezleri (oturum bilgisi)
 data/cookies.txt
 data/mezarpoly_discord.json
+data/opus_kasa/
+data/ct106-backup/
+.lavalink_password
+config.json
+*.pid

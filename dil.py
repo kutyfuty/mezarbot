@@ -1,164 +1,179 @@
 """
-Çok dillilik (TR / EN) — kaynak dil Türkçe, çeviriler dil_en.py → EN sözlüğünde.
+MezarBot v2 — %100 katı dil izolasyonu.
 
-Kullanım (cog'larda):
-    from dil import _t
-    await ctx.send(_t("Kuyruk boş."))
-    _t("{n} parça eklendi", n=len(parcalar))     # anahtar = Türkçe ŞABLON, değerler format ile
+- `mezarbot` profili: %100 doğal günlük Türkçe (sıfır İngilizce sızıntısı).
+- `member` profili: %100 doğal İngilizce (sıfır Türkçe sızıntısı).
 
-Hangi dil? Etkin sunucunun dili (`/dil`, sunucu_ayarlar.dil) — bir contextvar'da tutulur ve her girişte
-OTOMATİK ayarlanır: slash komutları (DilAgaci.interaction_check), buton/menü/modal tıklamaları
-(View/Modal/DynamicItem görevleri), olay dinleyicileri (Client._run_event: mesaj, üye, ses olayı …).
-Arka plan döngülerinde (ör. müzik oynatıcısı, temizlik) `dil_ayarla(guild)` elle çağrılır.
-
-Slash komutu açıklamaları/seçenekleri ayrıca DilCevirmeni ile Discord'u İngilizce kullanan herkese
-İngilizce görünür (sunucu dilinden bağımsız).
-
-Kurallar: anahtar birebir aynı Türkçe metindir; EN'de yoksa Türkçe döner (test eksikleri yakalar:
-tests/dil_test.py). Değişken kısımlar {ad} yer tutucusu olur, f-string ile anahtar üretilmez.
+Komut adları, alt komutlar, seçenekler ve tüm metinler profil diline göre
+tek kaynak üzerinden çözülür.
 """
+from __future__ import annotations
+
+import asyncio
 import contextvars
 import logging
+from typing import Any
 
 import discord
 from discord import app_commands
 
-from dil_en import EN
-from yapilandirma import MEMBER_PROFILI
+from yapilandirma import MEMBER_PROFILI, PROFIL_DILI
 
-logger = logging.getLogger('MezarBot.Dil')
+logger = logging.getLogger("MezarBot.Dil")
 
 DILLER = ("tr", "en")
-_aktif = contextvars.ContextVar("mezarbot_dil", default="en" if MEMBER_PROFILI else "tr")
+_aktif: contextvars.ContextVar[str] = contextvars.ContextVar(
+    "mezarbot_dil", default=PROFIL_DILI
+)
+
+# Geriye dönük _t() çağrıları için kompakt çekirdek sözlük
+CEVIRI_EN: dict[str, str] = {
+    "Bu komut sadece sunucularda kullanılabilir.": "This command can only be used in a server.",
+    "Bu komut sadece bot sahibine özeldir.": "This command is restricted to the bot owner.",
+    "Bu komutu kullanmak için yetkin yok.": "You do not have permission to use this command.",
+    "Beklenmeyen bir hata oluştu.": "An unexpected error occurred.",
+    "İptal edildi.": "Cancelled.",
+    "Kaydedildi.": "Saved.",
+    "Açık": "Enabled",
+    "Kapalı": "Disabled",
+}
 
 
-def _sunucu_dili(guild_id):
-    if MEMBER_PROFILI:
-        return "en"
-    return "tr"
+def aktif_dil() -> str:
+    """Etkin dili döner ('tr' veya 'en')."""
+    dil = _aktif.get()
+    return dil if dil in DILLER else PROFIL_DILI
 
 
-def _guild_id(nesne):
-    """Guild / Interaction / Context / Message / Member / VoiceState / payload / int → guild id (yoksa None)."""
-    if nesne is None:
-        return None
-    if isinstance(nesne, int):
-        return nesne
-    if isinstance(nesne, discord.Guild):
-        return nesne.id
-    gid = getattr(nesne, "guild_id", None)
-    if isinstance(gid, int):
-        return gid
-    guild = getattr(nesne, "guild", None)
-    return getattr(guild, "id", None)
+def tr_mi() -> bool:
+    return aktif_dil() == "tr"
 
 
-def dil_ayarla(nesne):
-    """Etkin dili nesnenin sunucusuna göre ayarlar ve döner. Sunucu yoksa (DM) Türkçe."""
-    dil = _sunucu_dili(_guild_id(nesne))
-    _aktif.set(dil if dil in DILLER else "tr")
-    return _aktif.get()
+def en_mi() -> bool:
+    return aktif_dil() == "en"
 
 
-def dilli_gorev(coro, guild, name=None):
-    """asyncio görevi — `guild`'in dilinde çalışır (arka plan görevleri çağıranın dilini miras almasın diye)."""
-    import asyncio
+def dil_zorla(dil: str) -> str:
+    """Testler ve önizleme için etkin dili doğrudan ayarlar."""
+    hedef = dil.lower() if isinstance(dil, str) and dil.lower() in DILLER else PROFIL_DILI
+    _aktif.set(hedef)
+    return hedef
+
+
+def dil_ayarla(_nesne: Any = None) -> str:
+    """Profil dilini etkin bağlama uygular (katı profil izolasyonu)."""
+    _aktif.set(PROFIL_DILI)
+    return PROFIL_DILI
+
+
+def dilli_gorev(coro: Any, guild: Any = None, name: str | None = None) -> asyncio.Task[Any]:
+    """Profil dilini koruyan asyncio görevi oluşturur."""
     baglam = contextvars.copy_context()
     baglam.run(dil_ayarla, guild)
     return asyncio.create_task(coro, name=name, context=baglam)
 
 
-def dil_zorla(dil):
-    """Etkin dili doğrudan ayarlar (testler ve dil seçimi önizlemesi için)."""
-    _aktif.set(dil if dil in DILLER else "tr")
+def metin(tr: str, en: str, **degerler: Any) -> str:
+    """Etkin dile göre TR veya EN metnini seçer ve yer tutucuları doldurur."""
+    secilen = en if en_mi() else tr
+    return secilen.format(**degerler) if degerler else secilen
 
 
-def aktif_dil():
-    return _aktif.get()
+sec = metin
 
 
-def _t(metin, **degerler):
-    """Etkin dile çevirir ve yer tutucuları doldurur."""
-    if _aktif.get() == "en":
-        metin = EN.get(metin, metin)
-    return metin.format(**degerler) if degerler else metin
+def komut_adi(tr: str, en: str) -> str:
+    """Slash komut veya alt komut adını aktif profile göre seçer."""
+    return en if MEMBER_PROFILI else tr
 
 
-def ceviri(metin, dil):
-    """Belirli bir dile çeviri (yer tutucusuz) — etkin dilden bağımsız."""
-    return EN.get(metin, metin) if dil == "en" else metin
+def secenek_adi(tr: str, en: str) -> str:
+    """Slash parametre adını aktif profile göre seçer."""
+    return en if MEMBER_PROFILI else tr
 
 
-# ══════════════════════════════════════════════
-#  OTOMATİK DİL AYARI — discord.py giriş noktaları
-# ══════════════════════════════════════════════
+def aciklama(tr: str, en: str) -> str:
+    """Slash komut/parametre açıklamasını aktif profile göre seçer (max 100 karakter)."""
+    deger = en if MEMBER_PROFILI else tr
+    return deger[:100]
+
+
+def _t(metin_tr: str, **degerler: Any) -> str:
+    """Geriye dönük çeviri yardımcısı."""
+    secilen = CEVIRI_EN.get(metin_tr, metin_tr) if en_mi() else metin_tr
+    return secilen.format(**degerler) if degerler else secilen
+
+
+def ceviri(metin_tr: str, dil: str) -> str:
+    """Belirli bir dile çeviri döner."""
+    return CEVIRI_EN.get(metin_tr, metin_tr) if dil == "en" else metin_tr
+
 
 class DilAgaci(app_commands.CommandTree):
-    """Slash komutları (hibritler dahil) çalışmadan önce sunucunun dilini etkinleştirir."""
+    """Slash komutları çalışmadan önce profil dilini etkinleştirir."""
 
-    async def interaction_check(self, interaction):
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
         dil_ayarla(interaction)
         return True
 
 
 class DilCevirmeni(app_commands.Translator):
-    """Slash komut/grup/parametre açıklamaları ve seçenek adları → MezarMember profilinde İngilizce.
-    Klasik MezarBot'ta tamamen Türkçe kalır."""
+    """Opsiyonel Discord app_commands çevirmeni (profil izolasyonunu korur)."""
 
-    _YERLER = {app_commands.TranslationContextLocation.command_description,
-               app_commands.TranslationContextLocation.group_description,
-               app_commands.TranslationContextLocation.parameter_description,
-               app_commands.TranslationContextLocation.choice_name}
-
-    async def translate(self, string, locale, context):
+    async def translate(
+        self,
+        string: app_commands.locale_str,
+        locale: discord.Locale,
+        context: app_commands.TranslationContextTypes,
+    ) -> str | None:
         if not MEMBER_PROFILI:
-            # Klasik MezarBot tamamen Türkçe kalır, İngilizceye çevrilmez
             return None
-        if context.location not in self._YERLER:
-            return None
-        return EN.get(string.message)
+        return CEVIRI_EN.get(string.message)
 
 
 _KURULDU = False
 
 
-def kancalari_kur():
-    """Buton/menü/modal görevleri ve olay dinleyicileri başlarken dili ayarlayan sarmalayıcılar (bir kez)."""
+def kancalari_kur() -> None:
+    """View, Modal ve olay görevlerinin profil dilini korumasını sağlar (bir kez çalışır)."""
     global _KURULDU
     if _KURULDU:
         return
     _KURULDU = True
-    from discord.ui import modal as _modal, view as _view
+
+    from discord.ui import modal as _modal
+    from discord.ui import view as _view
 
     eski_view = _view.View._scheduled_task
 
-    async def view_gorevi(self, item, interaction):
+    async def view_gorevi(self: Any, item: Any, interaction: Any) -> Any:
         dil_ayarla(interaction)
         return await eski_view(self, item, interaction)
-    _view.View._scheduled_task = view_gorevi
+
+    _view.View._scheduled_task = view_gorevi  # type: ignore[method-assign]
 
     eski_modal = _modal.Modal._scheduled_task
 
-    async def modal_gorevi(self, interaction, *args, **kwargs):
+    async def modal_gorevi(self: Any, interaction: Any, *args: Any, **kwargs: Any) -> Any:
         dil_ayarla(interaction)
         return await eski_modal(self, interaction, *args, **kwargs)
-    _modal.Modal._scheduled_task = modal_gorevi
+
+    _modal.Modal._scheduled_task = modal_gorevi  # type: ignore[method-assign]
 
     eski_dinamik = _view.ViewStore.schedule_dynamic_item_call
 
-    async def dinamik_gorev(self, component_type, factory, interaction, *args, **kwargs):
+    async def dinamik_gorev(
+        self: Any, component_type: Any, factory: Any, interaction: Any, *args: Any, **kwargs: Any
+    ) -> Any:
         dil_ayarla(interaction)
         return await eski_dinamik(self, component_type, factory, interaction, *args, **kwargs)
-    _view.ViewStore.schedule_dynamic_item_call = dinamik_gorev
+
+    _view.ViewStore.schedule_dynamic_item_call = dinamik_gorev  # type: ignore[method-assign]
 
     eski_olay = discord.Client._run_event
 
-    async def olay(self, coro, event_name, *args, **kwargs):
-        for arg in args:
-            if _guild_id(arg) is not None or isinstance(arg, discord.Guild):
-                dil_ayarla(arg)
-                break
-        else:
-            _aktif.set(_sunucu_dili(None))   # sunucusuz olay (on_ready vb.): profilin dili
+    async def olay(self: Any, coro: Any, event_name: str, *args: Any, **kwargs: Any) -> Any:
+        dil_ayarla()
         return await eski_olay(self, coro, event_name, *args, **kwargs)
-    discord.Client._run_event = olay
+
+    discord.Client._run_event = olay  # type: ignore[method-assign]

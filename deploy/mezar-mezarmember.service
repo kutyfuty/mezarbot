@@ -1,7 +1,7 @@
 [Unit]
-Description=MezarMember — Mezar Cafe Topluluk ve Mezarpoly Botu (aynı kod, MEZARBOT_PROFIL=member)
-Wants=network-online.target
-After=network-online.target mezar-mezarbot.service
+Description=MezarMember v2 — Mezar Cafe EN Community & Mezarpoly Bot (MEZARBOT_PROFIL=member)
+Wants=network-online.target mezar-lavalink.service
+After=network-online.target mezar-lavalink.service
 
 [Service]
 Type=simple
@@ -11,7 +11,6 @@ WorkingDirectory=/opt/mezarnet/mezarbot
 ExecStart=/opt/mezarnet/mezarbot/venv/bin/python main.py
 Environment=PYTHONUNBUFFERED=1
 Environment=MEZARBOT_PROFIL=member
-Environment=PATH=/opt/node20/bin:/usr/local/bin:/usr/bin
 Environment=HOME=/opt/mezarnet/mezarbot/data
 Environment=XDG_CACHE_HOME=/opt/mezarnet/mezarbot/data/.cache
 Environment=TMPDIR=/opt/mezarnet/mezarbot/data/tmp
@@ -21,8 +20,9 @@ RestartSec=10
 RestartPreventExitStatus=3 78
 KillSignal=SIGTERM
 TimeoutStopSec=30
+MemoryMax=256M
 
-# Sıkılaştırma
+# Sikilastirma
 NoNewPrivileges=yes
 ProtectSystem=strict
 ReadWritePaths=/opt/mezarnet/mezarbot

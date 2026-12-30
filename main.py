@@ -1,91 +1,114 @@
 """
-MezarBot giriş noktası.
+MezarBot v2 — Giriş Noktası.
 
 Çalıştırma: venv/bin/python main.py
-Tüm yollar bot dizinine göre çözülür (bkz. yapilandirma.py); çalışma dizininden bağımsızdır.
-Bu modülü import etmek yan etkisizdir (kilit/log/token kontrolü sadece baslat() içinde).
+Profiller:
+- MEZARBOT_PROFIL=mezarbot (varsayılan): %100 Türkçe MezarBot
+- MEZARBOT_PROFIL=member: %100 İngilizce MezarMember
+
+Bu modülü import etmek yan etkisizdir; kilit, log, DB ve token kontrolleri
+yalnızca baslat() içinde çalışır.
 """
+from __future__ import annotations
+
 import asyncio
-import difflib
 import fcntl
+import importlib.util
 import logging
 import logging.handlers
 import os
 import signal
-import ssl
 import sys
 import tracemalloc
+from typing import Any
 
-import aiohttp
 import discord
 from discord import app_commands
 from discord.ext import commands
 
+from database import db, veritabanini_kur
+from dil import DilAgaci, kancalari_kur, metin
+from utils.errors import hata_gonder
 from yapilandirma import (
-    EK_COGLAR, ENV_DOSYA, GECICI_DIZIN, KILIT_DOSYA, LOG_DOSYA,
-    MEMBER_PROFILI, MUZIK_PROFILI, PREFIX, PROFIL_ENV_DOSYA, SAHIP_ID
-)
-from database import EkonomiMigrasyonHatasi, veritabanini_kur
-from dil import DilAgaci, DilCevirmeni, _t, kancalari_kur
-
-try:
-    import certifi
-except ImportError:
-    certifi = None
-
-logger = logging.getLogger('MezarBot')
-
-# systemd birimi bu kodlarla çıkışta yeniden başlatmaz (RestartPreventExitStatus)
-KILIT_CIKIS_KODU = 3           # başka bir örnek zaten çalışıyor
-YAPILANDIRMA_CIKIS_KODU = 78   # EX_CONFIG — ör. DISCORD_TOKEN boş
-
-_kilit_dosyasi = None  # süreç boyunca açık kalmalı: flock bu dosya tanıtıcısına bağlı
-
-# Opsiyonel anahtarlar: boşsa ilgili özellik devre dışı kalır, bot çalışmaya devam eder
-OPSIYONEL_ANAHTARLAR = (
-    ("GROQ_API_KEY", "AI sohbet (@MezarBot)"),
-    ("SPOTIFY_CLIENT_ID", "Spotify API (yoksa Spotify linkleri embed sayfasından çözülür)"),
-    ("SPOTIFY_CLIENT_SECRET", "Spotify API"),
+    EK_COGLAR,
+    GECICI_DIZIN,
+    KILIT_DOSYA,
+    LOG_DOSYA,
+    MEMBER_PROFILI,
+    PREFIX,
+    PROFIL,
+    SAHIP_ID,
+    VERI_DIZINI,
 )
 
+logger = logging.getLogger("MezarBot")
 
-def opsiyonel_anahtarlari_raporla():
-    """Hangi opsiyonel özelliklerin açık olduğunu log'a yazar. Anahtar DEĞERLERİNİ asla yazdırmaz."""
-    for anahtar, ozellik in OPSIYONEL_ANAHTARLAR:
-        if MUZIK_PROFILI and not anahtar.startswith("SPOTIFY"):
-            continue   # MüzikBaba yalnızca müzik çalar
-        if MEMBER_PROFILI:
-            continue   # MezarMember yalnızca topluluk ve Mezarpoly yönetir
-        if (os.getenv(anahtar) or "").strip():
-            logger.info(f"🔑 {anahtar} ayarlı → {ozellik}: aktif")
-        else:
-            logger.warning(f"🔑 {anahtar} boş → {ozellik}: devre dışı")
-    if not (MUZIK_PROFILI or MEMBER_PROFILI) and (os.getenv("HUGGINGFACE_TOKEN") or "").strip():
-        logger.info("🔑 HUGGINGFACE_TOKEN ayarlı ama şu an hiçbir özellik kullanmıyor.")
+KILIT_CIKIS_KODU = 3           # Başka bir örnek zaten çalışıyor
+YAPILANDIRMA_CIKIS_KODU = 78   # EX_CONFIG — DISCORD_TOKEN boş veya geçersiz
+
+_kilit_dosyasi: Any = None
+
+TR_VAGONLAR: tuple[str, ...] = (
+    "cogs.muzik",
+    "cogs.yardim",
+    "cogs.yonetim",
+    "cogs.kayit",
+    "cogs.sunucu",
+    "cogs.ozel_oda",
+    "cogs.destek",
+    "cogs.etkilesim",
+    "cogs.mezarpoly",
+    "cogs.yapayzeka",
+    "cogs.durum_rotator",
+)
+
+EN_VAGONLAR: tuple[str, ...] = (
+    "cogs.mezarpoly",
+    "cogs.muzik",
+    "cogs.yardim",
+    "cogs.yonetim",
+    "cogs.kayit",
+    "cogs.sunucu",
+    "cogs.ozel_oda",
+    "cogs.destek",
+    "cogs.etkilesim",
+    "cogs.durum_rotator",
+)
 
 
-def loglari_kur():
-    """Konsol (systemd altında journal'a gider) + boyutu sınırlı dönen log dosyası."""
-    bicim = logging.Formatter('%(asctime)s [%(levelname)s] %(name)s: %(message)s')
-    konsol = logging.StreamHandler()
-    dosya = logging.handlers.RotatingFileHandler(
-        LOG_DOSYA, maxBytes=5 * 1024 * 1024, backupCount=5, encoding='utf-8')
-    for handler in (konsol, dosya):
-        handler.setFormatter(bicim)
-    logging.basicConfig(level=logging.INFO, handlers=[konsol, dosya])
+def aktif_vagonlar() -> list[str]:
+    temel = list(EN_VAGONLAR if MEMBER_PROFILI else TR_VAGONLAR)
+    for ek in EK_COGLAR:
+        if ek not in temel and not ek.startswith("cogs_devre_disi"):
+            temel.append(ek)
+    return [v for v in temel if importlib.util.find_spec(v) is not None]
 
 
-def tek_ornek_kilidi_al():
-    """flock tabanlı tek örnek kilidi (Linux).
+def loglari_kur() -> None:
+    """Konsol (systemd journal) + dönen dosya günlüğünü kurar."""
+    bicim = logging.Formatter("%(asctime)s [%(levelname)s] %(name)s: %(message)s")
+    isleyiciler: list[logging.Handler] = []
+    if os.getenv("MEZARBOT_SADECE_DOSYA") != "1":
+        isleyiciler.append(logging.StreamHandler())
+    isleyiciler.append(
+        logging.handlers.RotatingFileHandler(
+            LOG_DOSYA, maxBytes=5 * 1024 * 1024, backupCount=5, encoding="utf-8"
+        )
+    )
+    for isleyici in isleyiciler:
+        isleyici.setFormatter(bicim)
+    logging.basicConfig(level=logging.INFO, handlers=isleyiciler, force=True)
+    logging.getLogger("discord.gateway").setLevel(logging.INFO)
+    logging.getLogger("wavelink").setLevel(logging.INFO)
 
-    Kilit, dosya tanıtıcısı açık kaldığı sürece tutulur. Süreç ölürse (çökme / kill -9 dahil)
-    çekirdek kilidi kendisi bırakır — bayat PID kontrolüne veya dosyayı silmeye gerek yoktur.
-    Dosyadaki PID sadece bilgi amaçlıdır."""
+
+def tek_ornek_kilidi_al() -> None:
+    """Linux flock tabanlı tek örnek kilidi."""
     global _kilit_dosyasi
     try:
-        dosya = open(KILIT_DOSYA, "a+", encoding="utf-8")
-    except OSError as e:
-        logger.critical(f"Kilit dosyası açılamadı ({KILIT_DOSYA}): {e}")
+        dosya = open(KILIT_DOSYA, "a+", encoding="utf-8")  # noqa: SIM115
+    except OSError as hata:
+        logger.critical("Kilit dosyası açılamadı (%s): %s", KILIT_DOSYA, hata)
         sys.exit(YAPILANDIRMA_CIKIS_KODU)
     try:
         fcntl.flock(dosya.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -93,7 +116,7 @@ def tek_ornek_kilidi_al():
         dosya.seek(0)
         eski_pid = dosya.read().strip() or "?"
         dosya.close()
-        logger.critical(f"HATA: Bot zaten çalışıyor! (PID: {eski_pid}, kilit: {KILIT_DOSYA})")
+        logger.critical("Bot zaten çalışıyor (PID=%s, kilit=%s).", eski_pid, KILIT_DOSYA)
         sys.exit(KILIT_CIKIS_KODU)
     dosya.seek(0)
     dosya.truncate()
@@ -102,227 +125,287 @@ def tek_ornek_kilidi_al():
     _kilit_dosyasi = dosya
 
 
-intents = discord.Intents.default()   # guilds, voice_states, reactions, DM'ler dahil; presences YOK
-intents.message_content = True        # [PRIVILEGED] prefix komutları, kelime oyunu, AI, oto-mod
-intents.members = True                # [PRIVILEGED] hoşgeldin/otorol, get_member, ses kanalı üyeleri
-
-# owner_id: commands.is_owner() ile config.json'daki sahip_id aynı kaynaktan gelsin
-# chunk_guilds_at_startup=False: Başlangıçta tüm üyeleri çekip Gateway'i tıkamaz, ihtiyaç anında önbelleğe alır
-kancalari_kur()   # buton/menü/modal/olaylar sunucunun dilinde çalışsın
-# Varsayılan: @everyone/@here ve rol etiketi asla tetiklenmez (yapay zekâ yanıtı, kullanıcı metni yankısı vb.);
-# bilerek etiketleyen yer (ör. /yaz, yetkisi olana) gönderimde kendi AllowedMentions'ını verir.
-bot = commands.Bot(command_prefix=PREFIX, intents=intents, help_command=None, owner_id=SAHIP_ID,
-                   chunk_guilds_at_startup=False, max_messages=200, tree_cls=DilAgaci,
-                   allowed_mentions=discord.AllowedMentions(everyone=False, roles=False, users=True, replied_user=True))
-
-# Yüklenecek Vagonlar
-if MUZIK_PROFILI:
-    # İkinci bot hesabı (MüzikBaba): yalnızca müzik. Ana botla aynı sunucuda başka bir ses kanalında çalar.
-    vagonlar = ['cogs.muzik', 'cogs.muzikbaba']
-elif MEMBER_PROFILI:
-    # Mezar Cafe Topluluk & Mezarpoly bot hesabı (MezarMember): hesap eşleme, roller, destek/ticket ve İngilizce müzik
-    vagonlar = ['cogs.mezarpoly', 'cogs.destek', 'cogs.yonetim', 'cogs.muzik', 'cogs.durum_rotator', 'cogs.ozel_oda']
-else:
-    # Klasik MezarBot: genel çok sunuculu müzik, ses odası ve topluluk botu
-    vagonlar = [
-        'cogs.yonetim', 'cogs.yapayzeka', 'cogs.muzik', 'cogs.yardim',
-        'cogs.ses_aktivite', 'cogs.durum_rotator',
-        'cogs.ozel_oda'
-    ]
-    vagonlar += [c for c in EK_COGLAR if c not in vagonlar]   # config.json → ek_coglar (kuruluma özel)
+def _yetki_listesi_bicimle(yetkiler: list[str]) -> str:
+    return ", ".join(y.replace("_", " ").title() for y in yetkiler)
 
 
-@bot.event
-async def on_ready():
-    # İlk bağlantıda slash sync yap, reconnect'lerde tekrarlama
-    if not getattr(bot, '_hazir', False):
-        bot._hazir = True
+class MezarBot(commands.Bot):
+    """Tekrarlı close() çökmesini engelleyen temiz asenkron Discord bot sınıfı."""
 
-        # 1. Global senkronizasyon (Discord geneli arka plan)
-        try:
-            senkron = await bot.tree.sync()
-            logger.info(f"{len(senkron)} slash komutu global olarak senkronize edildi.")
-        except Exception as e:
-            logger.error(f"Slash sync hatasi: {e}")
+    def __init__(self) -> None:
+        intents = discord.Intents.default()
+        intents.message_content = True
+        intents.members = True
+        kancalari_kur()
+        super().__init__(
+            command_prefix=commands.when_mentioned_or(PREFIX, "!"),
+            intents=intents,
+            help_command=None,
+            owner_id=SAHIP_ID,
+            chunk_guilds_at_startup=False,
+            max_messages=200,
+            tree_cls=DilAgaci,
+            case_insensitive=True,
+            allowed_mentions=discord.AllowedMentions(
+                everyone=False, roles=False, users=True, replied_user=False
+            ),
+        )
+        self._hazir = False
+        self._kapatiliyor = False
 
-        # 2. Sunucuya özel kopyaları temizle: global + sunucu kopyası birlikte olunca Discord her komutu
-        #    İKİ KEZ gösterir. (Eskiden burada copy_global_to ile her sunucuya kopyalanıyordu.)
-        for g in bot.guilds:
+    async def setup_hook(self) -> None:
+        os.makedirs(VERI_DIZINI, exist_ok=True)
+        os.makedirs(GECICI_DIZIN, exist_ok=True)
+        await veritabanini_kur()
+        db.wal_gorevini_baslat(aralik_sn=600)
+
+        self.tree.on_error = self._slash_hata_yakala
+
+        yuklenen = 0
+        for vagon in aktif_vagonlar():
             try:
-                bot.tree.clear_commands(guild=g)
-                await bot.tree.sync(guild=g)
-            except Exception as e:
-                logger.warning(f"{g.name} ({g.id}) sunucu komutları temizlenemedi: {e}")
+                await self.load_extension(vagon)
+                yuklenen += 1
+            except commands.ExtensionError:
+                logger.exception("Eklenti yüklenemedi: %s", vagon)
+        logger.info("Profil=%s | %d eklenti yüklendi.", PROFIL, yuklenen)
 
-        from cogs.muzik import kalici_durumu_yukle
-        await kalici_durumu_yukle(bot)
+    async def on_ready(self) -> None:
+        if not self._hazir:
+            self._hazir = True
+            try:
+                senkron = await self.tree.sync()
+                logger.info(
+                    "Slash komutları senkronize edildi (%s): %d komut.",
+                    PROFIL,
+                    len(senkron),
+                )
+            except discord.HTTPException as hata:
+                logger.error("Global slash sync hatası: %s", hata)
 
-    logger.info(f'{bot.user.name} hazir! {len(bot.guilds)} sunucu | {sum(g.member_count or 0 for g in bot.guilds)} kullanici')
+            # Eski sunucu bazlı kopyalar yalnızca açıkça istendiğinde temizlenir
+            if os.getenv("MEZARBOT_GUILD_TEMIZLE") == "1":
+                for sunucu in self.guilds:
+                    try:
+                        self.tree.clear_commands(guild=sunucu)
+                        await self.tree.sync(guild=sunucu)
+                    except discord.HTTPException as hata:
+                        logger.warning(
+                            "Sunucu komut temizliği atlandı (%s / %d): %s",
+                            sunucu.name,
+                            sunucu.id,
+                            hata,
+                        )
 
+        uye_toplam = sum(g.member_count or 0 for g in self.guilds)
+        kullanici_adi = self.user.name if self.user else "MezarBot"
+        logger.info(
+            "%s hazır! %d sunucu | %d kullanıcı",
+            kullanici_adi,
+            len(self.guilds),
+            uye_toplam,
+        )
 
-def _ic_hata(error):
-    """HybridCommandError → CommandInvokeError → asıl istisna zincirini açar."""
-    for _ in range(4):
-        ic = getattr(error, "original", None)
-        if ic is None:
-            break
-        error = ic
-    return error
+    async def _slash_hata_yakala(
+        self, interaction: discord.Interaction, error: app_commands.AppCommandError
+    ) -> None:
+        asil = getattr(error, "original", error)
+        if isinstance(asil, discord.HTTPException) and asil.code in (10062, 40060):
+            return
 
+        if isinstance(error, app_commands.MissingPermissions):
+            await hata_gonder(
+                interaction,
+                "yetki_yok",
+                yetki=_yetki_listesi_bicimle(error.missing_permissions),
+            )
+            return
 
-@bot.event
-async def on_command_error(ctx, error):
-    # Çoklu müzik botu: komutu başka bir müzik botu üstlendi → sessiz kal
-    from cogs.muzik.ornekler import BaskaOrnekte   # içeride: main'i import etmek müzik paketini yüklemesin
-    if isinstance(error, BaskaOrnekte):
-        return
-    # MüzikBaba ana botun komutlarını tanımaz; "Bunu mu demek istedin?" ile araya girmesin
-    if MUZIK_PROFILI and isinstance(error, commands.CommandNotFound):
-        return
-    # Cooldown hatası
-    if isinstance(error, commands.CommandOnCooldown):
-        kalan_sure = int(error.retry_after)
-        uyari_mesaji = await ctx.send(_t("⏳ **Yavaşla!** Sistemi soğutuyoruz. Yeni bir işlem yapmak için **{kalan_sure} saniye** daha beklemelisin.", kalan_sure=kalan_sure))
-        await asyncio.sleep(7)
+        if isinstance(error, app_commands.BotMissingPermissions):
+            await hata_gonder(
+                interaction,
+                "bot_yetki_yok",
+                yetki=_yetki_listesi_bicimle(error.missing_permissions),
+            )
+            return
+
+        if isinstance(error, app_commands.CommandOnCooldown):
+            await hata_gonder(interaction, "soguma", kalan=max(1, int(error.retry_after)))
+            return
+
+        if isinstance(error, app_commands.NoPrivateMessage):
+            await hata_gonder(interaction, "sunucu_gerekli")
+            return
+
+        if isinstance(error, app_commands.CheckFailure):
+            await hata_gonder(interaction, "yetki_yok")
+            return
+
+        komut_ad = interaction.command.qualified_name if interaction.command else "?"
+        logger.exception("Slash komut hatası (/%s): %s", komut_ad, asil)
+        await hata_gonder(
+            interaction,
+            "genel",
+            detay=metin(
+                "Komut çalıştırılırken beklenmeyen bir sorun oluştu. Birkaç saniye sonra tekrar dene.",
+                "An unexpected error occurred while running this command. Please try again shortly.",
+            ),
+        )
+
+    async def on_command_error(
+        self, ctx: commands.Context, error: commands.CommandError
+    ) -> None:
+        """Prefix (!) ve @etiket komut hatalarını log kirliliği yapmadan yönetir."""
+        asil = getattr(error, "original", error)
+        if isinstance(error, (commands.CommandNotFound, commands.CheckFailure, commands.DisabledCommand)):
+            return
+        if isinstance(asil, discord.HTTPException) and asil.code in (10062, 40060):
+            return
+        if isinstance(error, commands.NoPrivateMessage):
+            return
+
+        from utils.ui_kit import uyari_karti
+
+        if isinstance(error, commands.MissingRequiredArgument):
+            param = error.param.name if getattr(error, "param", None) else "argüman"
+            try:
+                await ctx.send(
+                    view=uyari_karti(
+                        metin("Eksik Parametre", "Missing Argument"),
+                        metin(
+                            "Kullanım: `!{cmd} <{param}>`",
+                            "Usage: `!{cmd} <{param}>`",
+                            cmd=ctx.invoked_with or "cal",
+                            param=param,
+                        ),
+                    ),
+                    delete_after=8,
+                )
+            except discord.HTTPException:
+                pass
+            return
+
+        if isinstance(error, commands.BadArgument):
+            try:
+                await ctx.send(
+                    view=uyari_karti(
+                        metin("Geçersiz Değer", "Invalid Argument"),
+                        metin(
+                            "Girdiğin değer anlaşılamadı. Örnek komutlar için `/yardim` yazabilirsin.",
+                            "Could not parse that argument. Use `/help` to see examples.",
+                        ),
+                    ),
+                    delete_after=8,
+                )
+            except discord.HTTPException:
+                pass
+            return
+
+        if isinstance(error, commands.CommandOnCooldown):
+            try:
+                await ctx.send(
+                    view=uyari_karti(
+                        metin("Bekleme Süresi", "Cooldown"),
+                        metin(
+                            "Bu komutu tekrar kullanmak için **{sn} sn** bekle.",
+                            "Wait **{sn}s** before using this command again.",
+                            sn=max(1, int(error.retry_after)),
+                        ),
+                    ),
+                    delete_after=8,
+                )
+            except discord.HTTPException:
+                pass
+            return
+
+        komut_ad = ctx.command.qualified_name if ctx.command else (ctx.invoked_with or "?")
+        logger.exception("Prefix komut hatası (!%s): %s", komut_ad, asil)
+
+    async def close(self) -> None:
+        """Çift çağrıya karşı korumalı, doğru sıralı (cog_unload -> Wavelink -> DB) temiz kapanış."""
+        if self._kapatiliyor:
+            return
+        self._kapatiliyor = True
+        logger.info("Bot kapatılıyor (%s)...", PROFIL)
+
+        # Önce tüm eklentileri boşalt ki cog_unload() sırasında Discord HTTP, Wavelink ve SQLite hâlâ açık olsun.
+        for uzanti in list(self.extensions.keys()):
+            try:
+                await self.unload_extension(uzanti)
+            except Exception as hata:  # noqa: BLE001
+                logger.debug("Eklenti kapatma uyarısı (%s): %s", uzanti, hata)
+
         try:
-            await uyari_mesaji.delete()
-        except discord.NotFound:
+            import wavelink
+
+            if wavelink.Pool.nodes:
+                await wavelink.Pool.close()
+        except Exception as hata:  # noqa: BLE001
+            logger.debug("Wavelink kapatma uyarısı: %s", hata)
+
+        try:
+            await db.kapat()
+        except Exception as hata:  # noqa: BLE001
+            logger.warning("Veritabanı kapatma uyarısı: %s", hata)
+
+        if not self.is_closed():
+            await super().close()
+
+
+def _opsiyonel_servisleri_raporla() -> None:
+    """Anahtar değerlerini ASLA yazdırmadan opsiyonel servis durumunu raporlar."""
+    if not MEMBER_PROFILI:
+        groq_var = bool((os.getenv("GROQ_API_KEY") or "").strip())
+        logger.info(
+            "Opsiyonel servis — Sohbet Asistanı (GROQ_API_KEY): %s",
+            "aktif" if groq_var else "devre dışı",
+        )
+
+
+async def _calistir(token: str) -> None:
+    bot = MezarBot()
+    dongu = asyncio.get_running_loop()
+
+    def _sinyal_yakala() -> None:
+        if not bot._kapatiliyor:
+            dongu.create_task(bot.close(), name="bot-graceful-close")
+
+    for sinyal in (signal.SIGINT, signal.SIGTERM):
+        try:
+            dongu.add_signal_handler(sinyal, _sinyal_yakala)
+        except NotImplementedError:
             pass
-    # Komut bulunamadı
-    elif isinstance(error, commands.CommandNotFound):
-        t = difflib.get_close_matches(ctx.invoked_with, [c.name for c in bot.commands], n=1, cutoff=0.5)
-        if t:
-            await ctx.send(_t("Bunu mu demek istedin? 👉 **{PREFIX}{t}**", PREFIX=PREFIX, t=t[0]), delete_after=5)
-    # Eksik argüman
-    elif isinstance(error, commands.MissingRequiredArgument):
-        await ctx.send(_t("⚠️ Eksik parametre: `{name}`. Kullanım için `{PREFIX}yardim` yaz.", name=error.param.name, PREFIX=PREFIX), delete_after=7)
-    # Yetki hatası
-    elif isinstance(error, commands.MissingPermissions):
-        await ctx.send(_t("🚫 Bu komutu kullanmak için yetkin yok!"), delete_after=5)
-    # DM'de sunucu komutu
-    elif isinstance(error, commands.NoPrivateMessage):
-        # Özel (Türkçe) mesajla fırlatıldıysa onu göster (ör. ekonomi: "sunucu bazlıdır"),
-        # discord.py'nin İngilizce varsayılan mesajı yerine genel Türkçe mesaj.
-        mesaj = str(error)
-        if not mesaj or mesaj == str(commands.NoPrivateMessage()):
-            mesaj = _t("❌ Bu komut sadece sunucularda kullanılabilir.")
-        await ctx.send(mesaj, delete_after=10)
-    # Sahip komutu
-    elif isinstance(error, commands.NotOwner):
-        await ctx.send(_t("🚫 Bu komut sadece bot sahibine özel."), delete_after=5)
-    # Check hatası (yönetici / VIP kontrolü vb.)
-    elif isinstance(error, commands.CheckFailure):
-        await ctx.send(_t("🚫 Bu komut için yetkin yok! (Sunucu yöneticisi — *Yönetici* / *Sunucuyu Yönet* yetkisi — gerekir)"), delete_after=5)
-    # Etkileşim süresi dolmuş / başka bir süreç yanıtlamış (10062 / 40060): yanıt gönderilemez
-    elif ctx.interaction is not None and getattr(_ic_hata(error), "code", None) in (10062, 40060):
-        yas = (discord.utils.utcnow() - ctx.interaction.created_at).total_seconds()
-        logger.warning(f"Etkileşim yanıtlanamadı ({ctx.command}, kod {_ic_hata(error).code}, etkileşim yaşı {yas:.1f} sn). "
-                       f"Yaş < 3 sn ise aynı token başka bir yerde de çalışıyor olabilir.")
-    # Diğer hatalar
-    else:
-        logger.error(f"Komut Hatası ({ctx.command}): {error}", exc_info=True)
-        try:
-            await ctx.send(_t("⚠️ Beklenmedik bir hata oluştu. Lütfen tekrar dene."), delete_after=7)
-        except (aiohttp.ClientConnectorCertificateError, aiohttp.ClientConnectorError):
-            logger.warning(f"Hata mesajı gönderilemedi (ağ/SSL sorunu): {ctx.command}")
-
-
-@bot.tree.error
-async def on_tree_error(interaction: discord.Interaction, error: app_commands.AppCommandError):
-    """Slash komutları için genel hata yakalayıcı."""
-    from cogs.muzik.ornekler import OrnekYonlendirme
-    if isinstance(error, OrnekYonlendirme):        # yanlış müzik botu seçildi → doğru botu söyle
-        mesaj = str(error)
-    elif isinstance(error, app_commands.CommandOnCooldown):
-        kalan = int(error.retry_after)
-        mesaj = _t("⏳ Yavaşla! Bu komut soğuma süresinde. **{kalan} saniye** sonra tekrar deneyebilirsin.", kalan=kalan)
-    elif isinstance(error, app_commands.MissingPermissions):
-        mesaj = _t("🚫 Bu komutu kullanmak için gerekli Discord yetkisine sahip değilsin.")
-    elif isinstance(error, app_commands.BotMissingPermissions):
-        mesaj = _t("🚫 Bot bu komutu çalıştırmak için gerekli sunucu yetkilerine sahip değil.")
-    elif isinstance(error, app_commands.CheckFailure):
-        mesaj = _t("🚫 Bu komutu kullanmak için yetkin yok (Yönetici yetkisi gereklidir).")
-    elif isinstance(error, app_commands.NoPrivateMessage):
-        mesaj = _t("❌ Bu komut sadece sunucularda kullanılabilir.")
-    else:
-        cmd_name = interaction.command.name if interaction.command else "Bilinmeyen"
-        logger.error(f"Slash Komut Hatası ({cmd_name}): {error}", exc_info=True)
-        mesaj = _t("⚠️ İşlem sırasında beklenmedik bir hata oluştu. Lütfen tekrar dene.")
-
-    try:
-        if interaction.response.is_done():
-            await interaction.followup.send(mesaj, ephemeral=True)
-        else:
-            await interaction.response.send_message(mesaj, ephemeral=True)
-    except Exception as e:
-        logger.warning(f"Slash hata yanıtı iletilemedi: {e}")
-
-
-async def _kapat(sinyal):
-    """SIGTERM/SIGINT: botu düzgün kapat. Bot.close() cog'ları kaldırır → ekonomi XP buffer'ı DB'ye yazılır."""
-    logger.info(f"{sinyal.name} alındı, bot kapatılıyor...")
-    try:
-        await bot.close()
-    except AttributeError as e:
-        # aiohttp bağlayıcısı zaten kapanmışsa ('NoneType' ... '_abort') kapanış zaten tamam; yakalanmamış görev hatası üretme
-        logger.debug(f"Kapanışta zararsız aiohttp hatası: {e}")
-
-
-async def main(token):
-    # ── Discord.py SSL Connector ──
-    # Keep-alive havuzu ile TLS el sıkışma yükü azaltılır; eski bağlantılar 15 sn'de kapanır.
-    _ssl_ctx = ssl.create_default_context()   # sistem CA deposu
-    if certifi:
-        _ssl_ctx.load_verify_locations(certifi.where())
-    bot.http.connector = aiohttp.TCPConnector(
-        ssl=_ssl_ctx, limit=30, keepalive_timeout=15, ttl_dns_cache=300, enable_cleanup_closed=True
-    )
-    logger.info("🔒 SSL connector (keepalive pool) yapılandırıldı.")
-
-    loop = asyncio.get_running_loop()
-    for sinyal in (signal.SIGTERM, signal.SIGINT):
-        loop.add_signal_handler(sinyal, lambda s=sinyal: asyncio.create_task(_kapat(s)))
 
     async with bot:
-        await bot.tree.set_translator(DilCevirmeni())   # slash açıklamaları İngilizce istemcilerde İngilizce
-        for vagon in vagonlar:
-            try:
-                await bot.load_extension(vagon)
-                logger.info(f"📦 Yüklendi: {vagon}")
-            except Exception as e:
-                logger.error(f"❌ Hata: {vagon} yüklenemedi. Sebep: {e}", exc_info=True)
-        await bot.start(token)
+        await bot.start(token, reconnect=True)
 
 
-def baslat():
-    if not tracemalloc.is_tracing():
+def baslat() -> None:
+    if os.getenv("MEZARBOT_DEBUG_MEM") == "1":
         tracemalloc.start(1)
+
     loglari_kur()
     tek_ornek_kilidi_al()
 
     token = (os.getenv("DISCORD_TOKEN") or "").strip()
     if not token:
-        logger.critical(f"HATA: DISCORD_TOKEN boş! Bot token'ını {PROFIL_ENV_DOSYA or ENV_DOSYA} dosyasına yaz.")
+        logger.critical("DISCORD_TOKEN tanımlı değil; bot başlatılamıyor.")
         sys.exit(YAPILANDIRMA_CIKIS_KODU)
-    opsiyonel_anahtarlari_raporla()
 
-    os.makedirs(GECICI_DIZIN, exist_ok=True)
-    # Şema + migrasyonlar + cache: cog'lar yüklenmeden ve Discord'a bağlanmadan önce hazır olsun
+    _opsiyonel_servisleri_raporla()
+
     try:
-        veritabanini_kur()
-    except EkonomiMigrasyonHatasi as e:
-        # Migrasyon geri alındı, DB değişmedi. Yeniden başlatma aynı hatayı verir (78 → systemd tekrar denemez).
-        logger.critical(f"HATA: Ekonomi migrasyonu yapılamadı, bot başlatılmıyor: {e}")
-        sys.exit(YAPILANDIRMA_CIKIS_KODU)
-    try:
-        asyncio.run(main(token))
+        asyncio.run(_calistir(token))
     except discord.PrivilegedIntentsRequired:
-        logger.critical("HATA: Discord Developer Portal → Bot → 'Server Members Intent' ve 'Message Content Intent' açık olmalı.")
+        logger.critical(
+            "Discord Developer Portal üzerinde Server Members ve Message Content intent'leri açık olmalıdır."
+        )
         sys.exit(YAPILANDIRMA_CIKIS_KODU)
-    # Müzik: yt-dlp güncellendiyse bot.cikis_kodu = 75 → systemd (Restart=on-failure) yeni sürümle yeniden başlatır
-    cikis_kodu = getattr(bot, 'cikis_kodu', 0)
-    if cikis_kodu:
-        sys.exit(cikis_kodu)
+    except discord.LoginFailure:
+        logger.critical("Discord token doğrulanamadı.")
+        sys.exit(YAPILANDIRMA_CIKIS_KODU)
+    except KeyboardInterrupt:
+        pass
 
 
 if __name__ == "__main__":
