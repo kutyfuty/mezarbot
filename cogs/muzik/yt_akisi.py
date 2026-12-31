@@ -36,6 +36,7 @@ import re
 import secrets
 import shutil
 import socket
+import sys
 import time
 from collections import OrderedDict
 from collections.abc import AsyncIterator, Awaitable, Callable
@@ -57,11 +58,21 @@ except Exception:  # noqa: BLE001
 
 logger = logging.getLogger("MezarBot.Muzik.YtAkisi")
 
-YTDLP_YOL = (
-    "/home/kutay/mezarbot/venv/bin/yt-dlp"
-    if os.path.isfile("/home/kutay/mezarbot/venv/bin/yt-dlp")
-    else (shutil.which("yt-dlp") or "yt-dlp")
-)
+def _ytdlp_yolu_bul() -> str:
+    python_dizin = os.path.dirname(sys.executable) if sys.executable else ""
+    adaylar = [
+        os.path.join(python_dizin, "yt-dlp") if python_dizin else "",
+        os.path.join(python_dizin, "yt-dlp.exe") if python_dizin else "",
+        "/home/kutay/mezarbot-v2/venv/bin/yt-dlp",
+        "/home/kutay/mezarbot/venv/bin/yt-dlp",
+    ]
+    for yol in adaylar:
+        if yol and os.path.isfile(yol):
+            return yol
+    return shutil.which("yt-dlp") or "yt-dlp"
+
+
+YTDLP_YOL = _ytdlp_yolu_bul()
 DENO_YOL = (
     "/home/kutay/.deno/bin/deno"
     if os.path.isfile("/home/kutay/.deno/bin/deno")
@@ -101,7 +112,16 @@ _RANGE_RE = re.compile(r"^bytes=(\d*)-(\d*)$", re.IGNORECASE)
 
 _COZUM_PROFILLERI: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("visionos", ("--extractor-args", "youtube:player_client=visionos")),
-    ("deno", ("--js-runtimes", f"deno:{DENO_YOL}")),
+    ("mediaconnect", ("--extractor-args", "youtube:player_client=mediaconnect")),
+    (
+        "tv_simply",
+        (
+            "--js-runtimes",
+            f"deno:{DENO_YOL}",
+            "--extractor-args",
+            "youtube:player_client=tv_simply",
+        ),
+    ),
     (
         "embedded",
         (
@@ -1202,16 +1222,40 @@ class YerelYtAkisSunucusu:
                 async with self._guvenli_get(session, aktif.stream_url, headers=istek_hdrs) as upstream:
                     if upstream.status == 403 and not yeniden_cozuldu:
                         yeniden_cozuldu = True
-                        yeni = await self._yeniden_cozumle(aktif.video_id, aktif)
+                        yeni = await self._yeniden_cozumle(
+                            aktif.video_id,
+                            aktif,
+                            haric_profiller={aktif.profil} if aktif.profil else frozenset(),
+                            dogrula_pos=pos,
+                        )
                         if (
                             yeni is not None
                             and yeni.mod == "dogrudan"
-                            and yeni.content_length == hedef_toplam
+                            and yeni.content_length
+                            and 0 < yeni.content_length <= self._kasa_maks_dosya_bayt
                         ):
+                            if (
+                                yeni.content_length == hedef_toplam
+                                and yeni.content_type == aktif.content_type
+                            ):
+                                aktif = yeni
+                                continue
+                            tampon.clear()
+                            await asyncio.to_thread(fp.seek, 0)
+                            await asyncio.to_thread(fp.truncate, 0)
                             aktif = yeni
+                            hedef_toplam = yeni.content_length
+                            pos = 0
+                            if aktif.ilk_64k:
+                                ilk = aktif.ilk_64k[:hedef_toplam]
+                                tampon.extend(ilk)
+                                pos = len(ilk)
                             continue
+                        self._onbellek_sil(aktif.video_id, aktif)
                         return
                     if upstream.status != 206:
+                        if upstream.status in (401, 403, 404, 410):
+                            self._onbellek_sil(aktif.video_id, aktif)
                         return
                     onceki = pos
                     async for parca in upstream.content.iter_chunked(AKIS_PARCA_BOYUTU):
@@ -1314,6 +1358,22 @@ class YerelYtAkisSunucusu:
         if mevcut is not None and (beklenti is None or mevcut is beklenti):
             self._url_onbellek.pop(anahtar, None)
 
+    def onbellek_gecersiz_kil(self, video_id: str) -> None:
+        """Disk kasasına dokunmadan yalnızca ilgili videonun RAM akış kaydını temizler."""
+        vid = youtube_video_id_cikar(video_id) or (video_id or "").strip()
+        if vid:
+            self._onbellek.pop(vid, None)
+
+    def _kayit_onbellek_sil(
+        self, vid: str, kayit: _AkisKaydi | _UrlAkisKaydi
+    ) -> None:
+        if isinstance(kayit, _AkisKaydi):
+            self._onbellek_sil(kayit.video_id, kayit)
+        elif isinstance(kayit, _UrlAkisKaydi):
+            self._url_onbellek_sil(kayit.anahtar, kayit)
+        else:
+            _ = vid
+
     def _kilit_al(self, video_id: str) -> asyncio.Lock:
         kayit = self._kilitler.get(video_id)
         if kayit is None:
@@ -1369,23 +1429,66 @@ class YerelYtAkisSunucusu:
             self._kilit_birak(video_id)
 
     async def _yeniden_cozumle(
-        self, video_id: str, eski_kayit: _AkisKaydi | None
+        self,
+        video_id: str,
+        eski_kayit: _AkisKaydi | None,
+        *,
+        haric_profiller: set[str] | frozenset[str] = frozenset(),
+        dogrula_pos: int = 0,
+        beklenen_uzunluk: int | None = None,
+        beklenen_ct: str | None = None,
     ) -> _AkisKaydi | None:
+        tum_haric = set(haric_profiller)
+        if eski_kayit is not None and eski_kayit.profil:
+            tum_haric.add(eski_kayit.profil)
         lock = self._kilit_al(video_id)
         try:
             async with lock:
                 mevcut = self._onbellek_getir(video_id)
                 if mevcut is not None and mevcut is not eski_kayit:
-                    return mevcut
+                    uzunluk_uygun = (
+                        beklenen_uzunluk is None
+                        or mevcut.content_length == beklenen_uzunluk
+                    )
+                    ct_uygun = not beklenen_ct or mevcut.content_type == beklenen_ct
+                    profil_uygun = mevcut.profil not in tum_haric
+                    if uzunluk_uygun and ct_uygun and profil_uygun:
+                        if (
+                            dogrula_pos <= 0
+                            or mevcut.mod != "dogrudan"
+                            or await self._aralik_dogrula(
+                                self._oturum_getir(),
+                                mevcut.stream_url,
+                                mevcut.http_headers or {},
+                                dogrula_pos,
+                                mevcut.content_length,
+                            )
+                        ):
+                            return mevcut
+                        self._onbellek_sil(video_id, mevcut)
                 self._onbellek_sil(video_id, eski_kayit)
-                kayit = await self._cozumle_kilitsiz(video_id)
+                kayit = await self._cozumle_kilitsiz(
+                    video_id,
+                    haric_profiller=tum_haric,
+                    dogrula_pos=dogrula_pos,
+                    beklenen_uzunluk=beklenen_uzunluk,
+                    beklenen_ct=beklenen_ct,
+                )
                 if kayit is not None:
                     self._onbellek_kaydet(kayit)
                 return kayit
         finally:
             self._kilit_birak(video_id)
 
-    async def _cozumle_kilitsiz(self, video_id: str) -> _AkisKaydi | None:
+    async def _cozumle_kilitsiz(
+        self,
+        video_id: str,
+        *,
+        haric_profiller: set[str] | frozenset[str] = frozenset(),
+        dogrula_pos: int = 0,
+        beklenen_uzunluk: int | None = None,
+        beklenen_ct: str | None = None,
+    ) -> _AkisKaydi | None:
         session = self._oturum_getir()
         yt_url = f"https://www.youtube.com/watch?v={video_id}"
         metadata_basarili = False
@@ -1393,8 +1496,12 @@ class YerelYtAkisSunucusu:
         alt_ct = "audio/webm"
         alt_canli = False
         son_hata = ""
+        profiller = sorted(
+            _COZUM_PROFILLERI,
+            key=lambda item: 1 if item[0] in haric_profiller else 0,
+        )
 
-        for profil_adi, ek_arg in _COZUM_PROFILLERI:
+        for profil_adi, ek_arg in profiller:
             bilgi, hata = await self._ytdlp_json_al(yt_url, ek_arg)
             if bilgi is None:
                 son_hata = hata
@@ -1435,6 +1542,17 @@ class YerelYtAkisSunucusu:
             )
             if probe is not None:
                 ilk_64k, content_length, content_type = probe
+                if beklenen_uzunluk is not None and content_length != beklenen_uzunluk:
+                    son_hata = f"{profil_adi}: boyut uyuşmuyor"
+                    continue
+                if beklenen_ct and content_type != beklenen_ct:
+                    son_hata = f"{profil_adi}: tür uyuşmuyor"
+                    continue
+                if dogrula_pos > 0 and not await self._aralik_dogrula(
+                    session, stream_url, headers, dogrula_pos, content_length
+                ):
+                    son_hata = f"{profil_adi}: Range {dogrula_pos}+ reddedildi"
+                    continue
                 return _AkisKaydi(
                     video_id=video_id,
                     mod="dogrudan",
@@ -1447,6 +1565,15 @@ class YerelYtAkisSunucusu:
                     profil=profil_adi,
                 )
             son_hata = f"{profil_adi}: Range 0-65535 reddedildi veya boş döndü"
+
+        if beklenen_uzunluk is not None:
+            logger.warning(
+                "Akış ortası yeniden çözümleme başarısız (%s, pos=%d): %s",
+                video_id,
+                dogrula_pos,
+                son_hata,
+            )
+            return None
 
         if metadata_basarili:
             logger.warning(
@@ -1911,6 +2038,32 @@ class YerelYtAkisSunucusu:
         except (aiohttp.ClientError, TimeoutError, OSError):
             return None
 
+    async def _aralik_dogrula(
+        self,
+        session: aiohttp.ClientSession,
+        stream_url: str,
+        headers: dict[str, str],
+        dogrula_pos: int,
+        toplam: int | None,
+    ) -> bool:
+        if dogrula_pos <= 0 or (toplam is not None and dogrula_pos >= toplam):
+            return True
+        if toplam is not None:
+            probe_son = min(toplam - 1, dogrula_pos + ILK_ONBELLEK_BOYUT - 1)
+        else:
+            probe_son = dogrula_pos + ILK_ONBELLEK_BOYUT - 1
+        istek_hdrs = {**headers, "Range": f"bytes={dogrula_pos}-{probe_son}"}
+        try:
+            async with self._guvenli_get(
+                session, stream_url, headers=istek_hdrs, timeout=self._probe_timeout
+            ) as upstream:
+                if upstream.status != 206:
+                    return False
+                parca = await upstream.content.read(1024)
+                return bool(parca)
+        except (aiohttp.ClientError, TimeoutError, OSError):
+            return False
+
     def on_hazirla(self, *video_idler: str) -> None:
         """Sıradaki veya otomatik çalma parçalarını arka planda önceden çözer."""
         if not video_idler:
@@ -2196,6 +2349,10 @@ class YerelYtAkisSunucusu:
             )
             if tamamlandi and not _istemci_kapandi_mi(request):
                 await resp.write_eof()
+            elif not tamamlandi:
+                resp.force_close()
+                if request.transport is not None and not request.transport.is_closing():
+                    request.transport.close()
         except _KAPANIS_HATALARI:
             pass
         return resp
@@ -2214,13 +2371,24 @@ class YerelYtAkisSunucusu:
     ) -> web.StreamResponse:
         session = self._oturum_getir()
         aktif: _AkisKaydi | _UrlAkisKaydi = kayit
-        yeniden_cozuldu = False
+        azami_deneme = 2
+        deneme = 0
+        denenen_profiller: set[str] = set()
 
-        async def _yeniden_coz(mevcut_kayit: _AkisKaydi | _UrlAkisKaydi) -> _AkisKaydi | _UrlAkisKaydi | None:
+        async def _yeniden_coz(
+            mevcut_kayit: _AkisKaydi | _UrlAkisKaydi,
+        ) -> _AkisKaydi | _UrlAkisKaydi | None:
             if yeniden_coz_fn is not None:
                 return await yeniden_coz_fn(mevcut_kayit)
             if isinstance(mevcut_kayit, _AkisKaydi):
-                return await self._yeniden_cozumle(vid, mevcut_kayit)
+                return await self._yeniden_cozumle(
+                    vid,
+                    mevcut_kayit,
+                    haric_profiller=denenen_profiller,
+                    dogrula_pos=bas,
+                    beklenen_uzunluk=mevcut_kayit.content_length if bas > 0 else None,
+                    beklenen_ct=mevcut_kayit.content_type if bas > 0 else None,
+                )
             return None
 
         async def _alt_yedek(mevcut_kayit: _AkisKaydi | _UrlAkisKaydi) -> web.StreamResponse:
@@ -2231,6 +2399,15 @@ class YerelYtAkisSunucusu:
             )
 
         while True:
+            if isinstance(aktif, _AkisKaydi):
+                kasa = self._kasa_getir(aktif.video_id)
+                if kasa is not None and (
+                    aktif.content_length is None or kasa.content_length == aktif.content_length
+                ):
+                    kasa_yanit = await self._kasa_aktar(request, kasa)
+                    if kasa_yanit is not None:
+                        return kasa_yanit
+
             toplam = aktif.content_length
             hedef_son = toplam - 1 if son is None and toplam is not None else son
             if hedef_son is not None:
@@ -2241,14 +2418,33 @@ class YerelYtAkisSunucusu:
             istek_hdrs = {**(aktif.http_headers or {}), "Range": rng_deger}
             try:
                 async with self._guvenli_get(session, aktif.stream_url, headers=istek_hdrs) as upstream:
-                    if upstream.status == 403 and not yeniden_cozuldu:
-                        yeniden_cozuldu = True
+                    if upstream.status == 403 and deneme < azami_deneme:
+                        deneme += 1
+                        if aktif.profil:
+                            denenen_profiller.add(aktif.profil)
                         yeni = await _yeniden_coz(aktif)
                         if yeni is not None and yeni.mod == "dogrudan":
                             aktif = yeni
                             continue
-                        return await _alt_yedek(yeni if yeni is not None else aktif)
+                        if isinstance(aktif, _AkisKaydi):
+                            kasa = self._kasa_getir(aktif.video_id)
+                            if kasa is not None and (
+                                aktif.content_length is None
+                                or kasa.content_length == aktif.content_length
+                            ):
+                                continue
+                        self._kayit_onbellek_sil(vid, aktif)
+                        if bas == 0:
+                            return await _alt_yedek(yeni if yeni is not None else aktif)
+                        logger.warning(
+                            "Upstream seek HTTP %d (%s, %s)", upstream.status, vid, rng_deger
+                        )
+                        return web.Response(status=502, text="Upstream audio error")
                     if upstream.status not in (200, 206):
+                        if upstream.status in (401, 403, 404, 410):
+                            self._kayit_onbellek_sil(vid, aktif)
+                        if upstream.status == 403 and bas == 0:
+                            return await _alt_yedek(aktif)
                         logger.warning(
                             "Upstream seek HTTP %d (%s, %s)", upstream.status, vid, rng_deger
                         )
@@ -2300,19 +2496,25 @@ class YerelYtAkisSunucusu:
                                 aktif,
                                 pos,
                                 hedef_son,
-                                yeniden_cozuldu_mu=yeniden_cozuldu,
+                                yeniden_cozuldu_mu=(deneme >= azami_deneme),
                                 yeniden_coz_fn=yeniden_coz_fn,
                             )
                         if tamamlandi and not _istemci_kapandi_mi(request):
                             await resp.write_eof()
+                        elif not tamamlandi:
+                            resp.force_close()
+                            if request.transport is not None and not request.transport.is_closing():
+                                request.transport.close()
                     except _KAPANIS_HATALARI:
                         pass
                     return resp
             except (*_KAPANIS_HATALARI, TimeoutError) as hata:
                 if isinstance(hata, asyncio.CancelledError) or _istemci_kapandi_mi(request):
                     return web.Response(status=499)
-                if not yeniden_cozuldu:
-                    yeniden_cozuldu = True
+                if deneme < azami_deneme:
+                    deneme += 1
+                    if aktif.profil:
+                        denenen_profiller.add(aktif.profil)
                     yeni = await _yeniden_coz(aktif)
                     if yeni is not None and yeni.mod == "dogrudan":
                         aktif = yeni
@@ -2335,18 +2537,50 @@ class YerelYtAkisSunucusu:
         session = self._oturum_getir()
         aktif: _AkisKaydi | _UrlAkisKaydi = kayit
         pos = baslangic_pos
-        yeniden_cozuldu = yeniden_cozuldu_mu
+        azami_deneme = 2
+        deneme = 1 if yeniden_cozuldu_mu else 0
+        denenen_profiller: set[str] = set()
 
-        async def _yeniden_coz(mevcut_kayit: _AkisKaydi | _UrlAkisKaydi) -> _AkisKaydi | _UrlAkisKaydi | None:
+        async def _yeniden_coz(
+            mevcut_kayit: _AkisKaydi | _UrlAkisKaydi,
+        ) -> _AkisKaydi | _UrlAkisKaydi | None:
             if yeniden_coz_fn is not None:
                 return await yeniden_coz_fn(mevcut_kayit)
             if isinstance(mevcut_kayit, _AkisKaydi):
-                return await self._yeniden_cozumle(vid, mevcut_kayit)
+                return await self._yeniden_cozumle(
+                    vid,
+                    mevcut_kayit,
+                    haric_profiller=denenen_profiller,
+                    dogrula_pos=pos,
+                    beklenen_uzunluk=mevcut_kayit.content_length,
+                    beklenen_ct=mevcut_kayit.content_type,
+                )
             return None
 
         while not _istemci_kapandi_mi(request):
             if son is not None and pos > son:
                 return True
+            if isinstance(aktif, _AkisKaydi):
+                kasa = self._kasa_getir(aktif.video_id)
+                if kasa is not None and (
+                    aktif.content_length is None or kasa.content_length == aktif.content_length
+                ):
+                    kasa_son = (kasa.content_length - 1) if son is None else min(son, kasa.content_length - 1)
+                    kasa_hata = False
+                    while pos <= kasa_son and not _istemci_kapandi_mi(request):
+                        adet = min(AKIS_PARCA_BOYUTU, kasa_son - pos + 1)
+                        try:
+                            parca = await asyncio.to_thread(_kasa_dilim_oku, kasa.veri_yol, pos, adet)
+                        except OSError:
+                            kasa_hata = True
+                            break
+                        if not parca:
+                            break
+                        await resp.write(parca)
+                        pos += len(parca)
+                    if not kasa_hata:
+                        return pos > kasa_son
+
             if son is not None:
                 seg_son: int | None = min(son, pos + UPSTREAM_SEGMENT_BOYUTU - 1)
                 rng_deger = f"bytes={pos}-{seg_son}"
@@ -2357,12 +2591,22 @@ class YerelYtAkisSunucusu:
             istek_hdrs = {**(aktif.http_headers or {}), "Range": rng_deger}
             try:
                 async with self._guvenli_get(session, aktif.stream_url, headers=istek_hdrs) as upstream:
-                    if upstream.status == 403 and not yeniden_cozuldu:
-                        yeniden_cozuldu = True
+                    if upstream.status == 403 and deneme < azami_deneme:
+                        deneme += 1
+                        if aktif.profil:
+                            denenen_profiller.add(aktif.profil)
                         yeni = await _yeniden_coz(aktif)
                         if yeni is not None and yeni.mod == "dogrudan":
                             aktif = yeni
                             continue
+                        if isinstance(aktif, _AkisKaydi):
+                            kasa = self._kasa_getir(aktif.video_id)
+                            if kasa is not None and (
+                                aktif.content_length is None
+                                or kasa.content_length == aktif.content_length
+                            ):
+                                continue
+                        self._kayit_onbellek_sil(vid, aktif)
                         logger.warning(
                             "Upstream 403 sonrası yeniden çözümleme başarısız (%s)", vid
                         )
@@ -2370,6 +2614,8 @@ class YerelYtAkisSunucusu:
                     if upstream.status == 416:
                         return True
                     if upstream.status != 206:
+                        if upstream.status in (401, 403, 404, 410):
+                            self._kayit_onbellek_sil(vid, aktif)
                         logger.warning(
                             "Upstream akış HTTP %d (%s, pos=%d)", upstream.status, vid, pos
                         )
@@ -2399,8 +2645,10 @@ class YerelYtAkisSunucusu:
             except (aiohttp.ClientError, TimeoutError) as hata:
                 if _istemci_kapandi_mi(request):
                     return False
-                if not yeniden_cozuldu:
-                    yeniden_cozuldu = True
+                if deneme < azami_deneme:
+                    deneme += 1
+                    if aktif.profil:
+                        denenen_profiller.add(aktif.profil)
                     yeni = await _yeniden_coz(aktif)
                     if yeni is not None and yeni.mod == "dogrudan":
                         aktif = yeni

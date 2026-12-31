@@ -3226,13 +3226,76 @@ class MuzikCog(commands.Cog):
     async def on_wavelink_track_stuck(
         self, payload: wavelink.TrackStuckEventPayload
     ) -> None:
-        """Lavalink ses akışı donduğunda (TrackStuckEvent) sessiz asılı kalmak yerine sıradakine geçer."""
+        """Lavalink ses akışı donduğunda (TrackStuckEvent) önce aynı parçayı 1 kez aynı konumdan kurtarır, yoksa sıradakine geçer."""
         if not isinstance(payload.player, MezarOynatici):
             return
         player = payload.player
         if not player.connected:
             return
         bilgi = parca_bilgisi_cikar(payload.track)
+        ekstra = _ekstra_dict(payload.track)
+        yt_vid = (
+            youtube_video_id_cikar(bilgi.asil_id)
+            or youtube_video_id_cikar(bilgi.url)
+            or youtube_video_id_cikar(getattr(payload.track, "identifier", None))
+        )
+        if (
+            yt_vid
+            and self.yt_akisi.hazir
+            and not ekstra.get("stuck_kurtarma_denendi")
+            and not ekstra.get("radyo_mu")
+            and not _evrensel_vekil_mi(payload.track, ekstra)
+        ):
+            konum_ms = max(0, int(getattr(player, "position", 0) or 0))
+            sure_ms = int(bilgi.sure_ms or 0)
+            islem_id = player._kurtarma_sayaci + 1
+            player._kurtarma_sayaci = islem_id
+            self.yt_akisi.onbellek_gecersiz_kil(yt_vid)
+            cozuldu = await self.yt_akisi.cozumle(yt_vid)
+            if cozuldu and player.connected and player._kurtarma_sayaci == islem_id:
+                vekil_url = self.yt_akisi.akis_url(yt_vid)
+                vekil_sonuc = await parca_ara(vekil_url, zaman_asimi=12.0, oembed_yedek=False)
+                if vekil_sonuc and player.connected and player._kurtarma_sayaci == islem_id:
+                    vekil_parca = (
+                        vekil_sonuc.tracks[0]
+                        if isinstance(vekil_sonuc, wavelink.Playlist)
+                        else vekil_sonuc[0]
+                    )
+                    _ekstra_ayarla(
+                        vekil_parca,
+                        {
+                            **ekstra,
+                            "asil_baslik": bilgi.baslik,
+                            "asil_sanatci": bilgi.sanatci,
+                            "asil_sure_ms": sure_ms,
+                            "asil_url": bilgi.url or f"https://www.youtube.com/watch?v={yt_vid}",
+                            "asil_id": yt_vid,
+                            "asil_kapak": bilgi.kapak_url,
+                            "yt_vekil_denendi": True,
+                            "stuck_kurtarma_denendi": True,
+                        },
+                    )
+                    isteyen = player.isteyen_getir(payload.track)
+                    if isteyen:
+                        player.isteyen_kaydet(vekil_parca, isteyen)
+                    baslangic_ms = (
+                        konum_ms
+                        if (
+                            not bilgi.canli_mi
+                            and sure_ms > 10_000
+                            and 2_000 <= konum_ms < sure_ms - 5_000
+                        )
+                        else 0
+                    )
+                    await player.play(vekil_parca, replace=True, start=baslangic_ms)
+                    self.panel_guncelle_planla(player)
+                    logger.info(
+                        "Donan parça yerel vekille aynı konumdan kurtarıldı (sunucu=%d, parça=%s, konum=%dms).",
+                        player.guild.id if player.guild else 0,
+                        bilgi.baslik[:70],
+                        baslangic_ms,
+                    )
+                    return
         logger.warning(
             "Parça akışı dondu (sunucu=%d, parça=%s, eşik=%sms); sıradakine geçiliyor.",
             player.guild.id if player.guild else 0,

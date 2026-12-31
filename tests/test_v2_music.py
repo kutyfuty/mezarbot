@@ -1122,8 +1122,32 @@ class TestYerelYtAkisSunucusuOffline(unittest.IsolatedAsyncioTestCase):
                 },
             )
 
+        async def _broken64k(request: web.Request) -> web.Response:
+            rng = request.headers.get("Range")
+            toplam = len(self.payload)
+            if rng and rng.startswith("bytes="):
+                bas_s, son_s = rng[6:].split("-", 1)
+                bas = int(bas_s)
+                son = int(son_s) if son_s else toplam - 1
+                son = min(son, toplam - 1)
+                if bas >= 65_536:
+                    return web.Response(status=403, text="Forbidden")
+                dilim = self.payload[bas : son + 1]
+                return web.Response(
+                    status=206,
+                    body=dilim,
+                    headers={
+                        "Content-Type": "audio/webm",
+                        "Accept-Ranges": "bytes",
+                        "Content-Range": f"bytes {bas}-{son}/{toplam}",
+                        "Content-Length": str(len(dilim)),
+                    },
+                )
+            return web.Response(status=403, text="Forbidden")
+
         self.mock_app = web.Application()
         self.mock_app.router.add_get("/audio.webm", _mock_audio)
+        self.mock_app.router.add_get("/broken64k.webm", _broken64k)
         self.mock_runner = web.AppRunner(self.mock_app)
         await self.mock_runner.setup()
         self.mock_port = _bos_port_bul()
@@ -1277,6 +1301,105 @@ class TestYerelYtAkisSunucusuOffline(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(veri["toplam_bayt"], 1000)
         self.assertEqual(veri["maks_bayt"], KASA_MAKS_BAYT)
         self.assertEqual(veri["min_bos_disk_bayt"], 10_000)
+
+    async def test_midstream_403_at_64k_rotates_profile_verifies_offset_and_evicts_poisoned(self) -> None:
+        vid = "uKs9Q9uaPaw"
+        expire = int(time.time()) + 3600
+        broken_url = f"http://127.0.0.1:{self.mock_port}/broken64k.webm?expire={expire}"
+        saglam_url = f"http://127.0.0.1:{self.mock_port}/audio.webm?expire={expire}"
+
+        async def _mock_ytdlp_rotate(hedef_url: str, ek_arg: tuple[str, ...], **kw):
+            arg_metin = " ".join(ek_arg)
+            if "youtube:player_client=mediaconnect" in arg_metin:
+                return ({"url": saglam_url, "ext": "webm", "http_headers": {}}, "")
+            return ({"url": broken_url, "ext": "webm", "http_headers": {}}, "")
+
+        with (
+            patch.object(self.sunucu, "_ytdlp_json_al", side_effect=_mock_ytdlp_rotate),
+            patch.object(self.sunucu, "_kasa_indirmeyi_planla"),
+        ):
+            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=10)) as session:
+                async with session.get(self.sunucu.akis_url(vid)) as resp:
+                    self.assertEqual(resp.status, 200)
+                    govde = await resp.read()
+        self.assertEqual(govde, self.payload)
+        kayit = self.sunucu._onbellek_getir(vid)
+        self.assertIsNotNone(kayit)
+        assert kayit is not None
+        self.assertEqual(kayit.profil, "mediaconnect")
+
+        # Subtest 2: If ALL profiles fail Range 65536+, poisoned RAM cache entry MUST be evicted
+        self.sunucu.onbellek_gecersiz_kil(vid)
+        with (
+            patch.object(
+                self.sunucu,
+                "_ytdlp_json_al",
+                new=AsyncMock(return_value=({"url": broken_url, "ext": "webm", "http_headers": {}}, "")),
+            ),
+            patch.object(self.sunucu, "_kasa_indirmeyi_planla"),
+        ):
+            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=10)) as session:
+                t0 = time.monotonic()
+                async with session.get(self.sunucu.akis_url(vid)) as resp:
+                    self.assertEqual(resp.status, 200)
+                    try:
+                        await resp.read()
+                    except (aiohttp.ClientPayloadError, aiohttp.ClientError):
+                        pass
+                self.assertLess(time.monotonic() - t0, 2.0)
+        self.assertIsNone(self.sunucu._onbellek_getir(vid))
+
+    async def test_midstream_vault_handoff_serves_from_disk_without_second_upstream(self) -> None:
+        vid = "uKs9Q9uaPaw"
+        broken_url = f"http://127.0.0.1:{self.mock_port}/broken64k.webm?expire={int(time.time()) + 3600}"
+
+        with (
+            patch.object(
+                self.sunucu,
+                "_ytdlp_json_al",
+                new=AsyncMock(return_value=({"url": broken_url, "ext": "webm", "http_headers": {}}, "")),
+            ),
+            patch.object(self.sunucu, "_kasa_indirmeyi_planla"),
+        ):
+            self.assertTrue(await self.sunucu.cozumle(vid))
+            kayit = self.sunucu._onbellek_getir(vid)
+            self.assertIsNotNone(kayit)
+            assert kayit is not None
+
+            # Simulate background vault finishing while Lavalink is still reading ilk_64k
+            dp, mp = self.sunucu._kasa_yollari(vid)
+            with open(dp, "wb") as fp:
+                fp.write(self.payload)
+            with open(mp, "w", encoding="utf-8") as fp:
+                fp.write(f'{{"content_type":"audio/webm","content_length":{len(self.payload)}}}')
+            self.sunucu._kasa_hazirla()
+
+            yazilan = bytearray()
+            sahte_resp = SimpleNamespace(write=AsyncMock(side_effect=lambda b: yazilan.extend(b)))
+            sahte_req = SimpleNamespace(transport=SimpleNamespace(is_closing=lambda: False))
+            tamam = await self.sunucu._upstream_kalan_aktar(
+                sahte_req, sahte_resp, vid, kayit, 65_536, len(self.payload) - 1
+            )
+            self.assertTrue(tamam)
+            self.assertEqual(bytes(yazilan), self.payload[65_536:])
+
+            # Seek >= 65536 directly hands off to _kasa_aktar (vault)
+            sahte_seek_req = SimpleNamespace(
+                method="GET",
+                headers={"Range": "bytes=65536-131071"},
+                transport=SimpleNamespace(is_closing=lambda: False),
+            )
+            with patch.object(
+                self.sunucu,
+                "_kasa_aktar",
+                new=AsyncMock(return_value=web.Response(status=206, body=self.payload[65_536:131_072])),
+            ) as mock_kasa_aktar:
+                seek_resp = await self.sunucu._upstream_seek_aktar(
+                    sahte_seek_req, vid, kayit, True, 65_536, 131_071
+                )
+            self.assertEqual(seek_resp.status, 206)
+            mock_kasa_aktar.assert_awaited_once()
+            self.assertEqual(mock_kasa_aktar.await_args.args[1].video_id, vid)
 
 
 class TestDeezerUrlAndSecurity(unittest.IsolatedAsyncioTestCase):
@@ -2604,6 +2727,52 @@ class TestDiscordVoiceEdgeCases(unittest.IsolatedAsyncioTestCase):
                 SimpleNamespace(player=player, code=4014, by_remote=True, reason="Disconnected")
             )
             mock_temizle.assert_awaited_once_with(555, player, baglantiyi_kes=True)
+
+    async def test_track_stuck_recovers_same_track_once_at_position_then_skips(self) -> None:
+        sahte_bot = MagicMock()
+        sahte_bot.user = SimpleNamespace(id=1000)
+        cog = MuzikCog(sahte_bot)
+        player = self._sahte_oynatici_olustur(guild_id=555, connected=True)
+        player._guild = SimpleNamespace(id=555, voice_client=player)
+        player._current = _sahte_parca(
+            title="Kaçan Kurtulur",
+            author="Killa Hakan",
+            length=182_000,
+            uri="https://www.youtube.com/watch?v=uKs9Q9uaPaw",
+            identifier="uKs9Q9uaPaw",
+            extras={"asil_id": "uKs9Q9uaPaw", "asil_baslik": "Kaçan Kurtulur", "asil_sure_ms": 182_000},
+        )
+        vekil_parca = _sahte_parca(
+            title="Unknown title",
+            author="Unknown artist",
+            length=0,
+            uri="http://127.0.0.1:2339/stream/uKs9Q9uaPaw.webm?t=tok",
+            identifier="http://127.0.0.1:2339/stream/uKs9Q9uaPaw.webm?t=tok",
+            extras={},
+        )
+        with (
+            patch.object(type(cog.yt_akisi), "hazir", new_callable=PropertyMock, return_value=True),
+            patch.object(MezarOynatici, "position", new_callable=PropertyMock, return_value=18_000),
+            patch.object(cog.yt_akisi, "onbellek_gecersiz_kil") as mock_inv,
+            patch.object(cog.yt_akisi, "cozumle", new=AsyncMock(return_value=True)) as mock_coz,
+            patch("cogs.muzik.cog.parca_ara", new=AsyncMock(return_value=[vekil_parca])),
+            patch.object(cog, "panel_guncelle_planla"),
+            patch.object(cog, "sonraki_cal", new=AsyncMock()) as mock_sonraki,
+        ):
+            await cog.on_wavelink_track_stuck(
+                SimpleNamespace(player=player, track=player._current, threshold=10_000)
+            )
+            mock_inv.assert_called_once_with("uKs9Q9uaPaw")
+            mock_coz.assert_awaited_once_with("uKs9Q9uaPaw")
+            player.play.assert_awaited_once_with(vekil_parca, replace=True, start=18_000)
+            self.assertTrue(vekil_parca.extras.get("stuck_kurtarma_denendi"))
+            mock_sonraki.assert_not_awaited()
+
+            # Second stuck event on the already-recovered track MUST advance via sonraki_cal
+            await cog.on_wavelink_track_stuck(
+                SimpleNamespace(player=player, track=vekil_parca, threshold=10_000)
+            )
+            mock_sonraki.assert_awaited_once_with(player)
 
     async def test_concurrent_connect_serialized_by_per_guild_lock(self) -> None:
         sahte_bot = MagicMock()
